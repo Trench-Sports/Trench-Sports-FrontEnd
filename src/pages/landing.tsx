@@ -230,7 +230,7 @@ function ImpactCounter({ value, prefix = "", suffix = "", label, started }: {
 // while it's on screen. Pauses on mouse hover, while a finger is down, and while
 // the row is off-screen.
 const QUOTE_SPEED_DESKTOP = 34; // px per second
-const QUOTE_SPEED_MOBILE = 16;
+const QUOTE_SPEED_MOBILE = 22;
 const QUOTE_EXTRA = 2; // cards repeated at the tail so the right edge is never empty
 
 function TestimonialMarquee({ items }: { items: Testimonial[] }) {
