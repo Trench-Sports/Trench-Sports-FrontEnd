@@ -12,7 +12,7 @@
 // StrengthIndexInfo components, so it looks and behaves like the shipping product.
 //
 // The headline feature is the THREE-TIER TOGGLE. Switching between
-// Foundation (I) · Analysis (II) · Intelligence (III) changes:
+// Train (I) · Development (II) · Dominate (III) changes:
 //   • which of the 5 impact modes are unlocked,
 //   • which cards / features are shown vs. locked-with-an-upgrade-affordance,
 //   • the program limits summary,
@@ -108,8 +108,8 @@ type TierMeta = {
 const TIERS: TierMeta[] = [
   {
     n: 1,
-    name: "Foundation",
-    label: "Tier I",
+    name: "Train",
+    label: "Train",
     tagline: "Capture & record",
     insight: "Descriptive",
     question: "What happened.",
@@ -125,12 +125,12 @@ const TIERS: TierMeta[] = [
   },
   {
     n: 2,
-    name: "Analysis",
-    label: "Tier II",
+    name: "Development",
+    label: "Development",
     tagline: "Compare & diagnose",
     insight: "Comparative",
     question: "How it compares.",
-    blurb: "Everything in Foundation, plus two more modes and the comparative layer — the full leaderboard suite, team comparison, the 3D Strike Compass, and CSV export.",
+    blurb: "Everything in Train, plus two more modes and the comparative layer — the full leaderboard suite, team comparison, the 3D Strike Compass, and CSV export.",
     highlights: [
       "+ Accuracy & Reaction modes",
       "Full leaderboard suite + Most Improved",
@@ -143,8 +143,8 @@ const TIERS: TierMeta[] = [
   },
   {
     n: 3,
-    name: "Intelligence",
-    label: "Tier III",
+    name: "Dominate",
+    label: "Dominate",
     tagline: "Predict & prescribe",
     insight: "Prescriptive",
     question: "What to do about it.",
@@ -753,7 +753,6 @@ function LockGate({
   children: React.ReactNode;
 }) {
   if (!locked) return <>{children}</>;
-  const tierLabel = TIERS[requiredTier - 1].label;
   const tierName = TIERS[requiredTier - 1].name;
   return (
     <div className="dm-lockWrap">
@@ -765,7 +764,7 @@ function LockGate({
         <div className="dm-lockTitle">{title}</div>
         <div className="dm-lockBody">{body}</div>
         <div className="dm-upgradeChip">
-          <span aria-hidden="true">▲</span> Included in {tierLabel} · {tierName}
+          <span aria-hidden="true">▲</span> Included in {tierName}
         </div>
       </div>
     </div>
@@ -885,7 +884,7 @@ export default function Dummy() {
             onClick={() => setTier(t.n)}
           >
             <div className="dm-tierSegTop">
-              <span className="dm-tierSegKicker">{t.label} · {t.insight}</span>
+              <span className="dm-tierSegKicker">Level {t.n} · {t.insight}</span>
               <span className="dm-tierSegCheck" aria-hidden="true">{tier === t.n ? "✓" : ""}</span>
             </div>
             <span className="dm-tierSegName">{t.name}</span>
@@ -896,7 +895,7 @@ export default function Dummy() {
 
       {/* ── Tier overview panel ────────────────────────────────────────────── */}
       <Card
-        title={`${tierMeta.label} — ${tierMeta.name}`}
+        title={tierMeta.name}
         meta={`${tierMeta.insight} · ${unlockedModes.length} of 5 modes`}
         style={{ marginBottom: 18 }}
       >
@@ -1517,7 +1516,7 @@ function InsightsTab({
 
         {tier === 1 && (
           <div className="ts-cardHint">
-            <LockChip>Reaction, Accuracy, Volume and Target leaderboards unlock at {TIERS[1].label} — Analysis.</LockChip>
+            <LockChip>Reaction, Accuracy, Volume and Target leaderboards unlock at {TIERS[1].label}.</LockChip>
           </div>
         )}
       </Card>
@@ -2354,7 +2353,7 @@ function AthleteAnalysis({ athlete, isDark, tier, can }: { athlete: Athlete; isD
                 locked={!can("athleteLongitudinal")}
                 requiredTier={FEATURE_MIN_TIER.athleteLongitudinal}
                 title="Form & angle — longitudinal"
-                body="Average incoming angle, directional bias detection, and drift tracked across the athlete's full history. Needs the unlimited history window Intelligence unlocks."
+                body="Average incoming angle, directional bias detection, and drift tracked across the athlete's full history. Needs the unlimited history window Dominate unlocks."
               >
                 <>
                   <StatRow label="Avg incoming angle" value={`${athlete.analysis.avgAngle}°`} ink={ink} divider={divider} />
@@ -2385,7 +2384,7 @@ function AthleteAnalysis({ athlete, isDark, tier, can }: { athlete: Athlete; isD
 
       {tier === 1 && (
         <div className="ts-cardHint">
-          <LockChip>Full per-axis breakdown, consistency and angle analysis unlock at {TIERS[1].label} — Analysis.</LockChip>
+          <LockChip>Full per-axis breakdown, consistency and angle analysis unlock at {TIERS[1].label}.</LockChip>
         </div>
       )}
     </div>
@@ -2441,7 +2440,7 @@ function ExportTab({ isDark, tier, can }: { isDark: boolean; tier: TierNum; can:
           title="Session-summary CSV export"
           body="One row per session — date, athlete, mode, strikes, duration, avg & peak SI, cadence, accuracy and reaction aggregates — scoped to your program and the current filters."
         >
-          <Card title="Session-Summary CSV Export" meta="Tier II · one row per session">
+          <Card title="Session-Summary CSV Export" meta="Development · one row per session">
             <div style={{ overflowX: "auto" }}>
               <table style={{ width: "100%", borderCollapse: "collapse", fontSize: 12, fontVariantNumeric: "tabular-nums" }}>
                 <thead>
@@ -2484,7 +2483,7 @@ function ExportTab({ isDark, tier, can }: { isDark: boolean; tier: TierNum; can:
         title="Raw session export"
         body="Full NDJSON and per-cell event_cells data — the underlying stream a program builds its own analysis pipeline on, beyond the session-summary CSV."
       >
-        <Card title="Raw Session Export" meta="Tier III · NDJSON + event_cells">
+        <Card title="Raw Session Export" meta="Dominate · NDJSON + event_cells">
           <div style={{ fontFamily: "ui-monospace, Menlo, monospace", fontSize: 11, lineHeight: 1.6, padding: "12px 14px", borderRadius: 12, border: divider, background: `rgba(${ink},0.02)`, overflowX: "auto", whiteSpace: "pre" }}>
 {`{"event_id":"e_8f21","t_ms":1420,"si":812,"peak_force_n":2840,
  "angle_deg":12,"cells":[{"r":6,"c":4,"mv":812},{"r":6,"c":5,"mv":640}]}
@@ -2505,7 +2504,7 @@ function ExportTab({ isDark, tier, can }: { isDark: boolean; tier: TierNum; can:
         title="API connection support"
         body="Per-program API keys, program-scoped read endpoints, per-key rate limiting, and an optional session-complete webhook — the integration surface strength-and-conditioning platforms expect."
       >
-        <Card title="API Access" meta="Tier III · per-program keys">
+        <Card title="API Access" meta="Dominate · per-program keys">
           <div className="ts-pillLabel" style={{ marginBottom: 8 }}>API key</div>
           <div className="dm-keyRow">
             <span style={{ flex: 1, opacity: 0.8 }}>ts_live_sk_••••••••••••••••••••4e7a</span>

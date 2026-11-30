@@ -978,7 +978,7 @@ begin
 
   if not ((public.tier_features(v_tier) ->> 'csvExport')::boolean
           or coalesce(v_override, false)) then
-    raise exception 'csv export requires Tier II' using errcode = '42501';
+    raise exception 'csv export requires the Development plan' using errcode = '42501';
   end if;
 
   return query

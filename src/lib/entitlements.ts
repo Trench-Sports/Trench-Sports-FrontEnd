@@ -38,15 +38,15 @@ export type Tier = "none" | "I" | "II" | "III";
 export const TIER_ORDER: Tier[] = ["none", "I", "II", "III"];
 export const TIER_LABEL: Record<Tier, string> = {
   none: "Inactive",
-  I: "Tier I",
-  II: "Tier II",
-  III: "Tier III",
+  I: "Train",
+  II: "Development",
+  III: "Dominate",
 };
 export const TIER_NAME: Record<Tier, string> = {
   none: "Inactive",
-  I: "Foundation",
-  II: "Analysis",
-  III: "Intelligence",
+  I: "Train",
+  II: "Development",
+  III: "Dominate",
 };
 
 export function tierRank(tier: Tier): number {
@@ -121,7 +121,7 @@ export const TIER_FEATURES: Record<Tier, TierDefinition> = {
     limits: { maxAthletes: 0, maxCoaches: 0, maxDevices: 0, maxSessionsPerMonth: 0, maxTeams: 0 },
   },
 
-  // Foundation — descriptive. What happened. One mode, one athlete.
+  // Train — descriptive. What happened. One mode, one athlete.
   I: {
     modes: ["power"],
     historyDays: 30,
@@ -171,7 +171,7 @@ export const TIER_FEATURES: Record<Tier, TierDefinition> = {
     limits: { maxAthletes: 150, maxCoaches: 8, maxDevices: 3, maxSessionsPerMonth: 500, maxTeams: 4 },
   },
 
-  // Intelligence — prescriptive. What to do about it. Trends and cues.
+  // Dominate — prescriptive. What to do about it. Trends and cues.
   III: {
     modes: ["power", "accuracy", "reaction", "volume", "target"],
     historyDays: null,

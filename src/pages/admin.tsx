@@ -79,9 +79,9 @@ type Gate = "checking" | "denied" | "allowed";
 // supabase/admin_set_program_plan.sql); `label` is what admins see.
 const PLAN_OPTIONS: { value: string; label: string; note: string }[] = [
   { value: "trial", label: "Trial", note: "Evaluation" },
-  { value: "I", label: "Tier I", note: "Foundation" },
-  { value: "II", label: "Tier II", note: "Analysis" },
-  { value: "III", label: "Tier III", note: "Intelligence" },
+  { value: "I", label: "Train", note: "Capture & record" },
+  { value: "II", label: "Development", note: "Compare & diagnose" },
+  { value: "III", label: "Dominate", note: "Predict & prescribe" },
 ];
 const PLAN_LABEL: Record<string, string> = PLAN_OPTIONS.reduce(
   (acc, o) => ((acc[o.value] = o.label), acc),
