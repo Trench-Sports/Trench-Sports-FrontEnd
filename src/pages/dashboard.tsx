@@ -1708,7 +1708,7 @@ export default function Dashboard() {
                 className="ts-btn ts-btnGhost"
                 onClick={() => ent.can("csvExport") && setShowExport(true)}
                 disabled={!ent.can("csvExport")}
-                title={ent.can("csvExport") ? undefined : "CSV export is included from Tier II"}
+                title={ent.can("csvExport") ? undefined : "CSV export is included from Development"}
                 style={{
                   display: "inline-flex", alignItems: "center", gap: 7, fontSize: 12.5, height: 38,
                   opacity: ent.can("csvExport") ? 1 : 0.5,
