@@ -39,7 +39,7 @@ export function LockBadge({
 }) {
   return (
     <span
-      title={`Requires ${TIER_LABEL[tier]} — ${TIER_NAME[tier]}`}
+      title={`Requires the ${TIER_NAME[tier]} plan`}
       style={{
         display: "inline-flex",
         alignItems: "center",
@@ -173,7 +173,7 @@ export function LockedPanel({
         >
           <div style={{ flex: 1, minWidth: 200 }}>
             <div style={{ fontSize: 12.5, fontWeight: 700, marginBottom: 3 }}>
-              {TIER_LABEL[requiredTier]} · {TIER_NAME[requiredTier]}
+              Included in {TIER_NAME[requiredTier]}
             </div>
             <div style={{ fontSize: 12, lineHeight: 1.5, opacity: 0.66 }}>
               {FEATURE_PITCH[feature]}
@@ -272,7 +272,7 @@ export function TrialBanner({ daysLeft, isDark = true }: { daysLeft: number | nu
     >
       <div style={{ fontSize: 12.5, lineHeight: 1.55 }}>
         <strong style={{ fontWeight: 800 }}>
-          Trial · full Tier III access
+          Trial · full Dominate access
           {daysLeft != null && ` · ${daysLeft} day${daysLeft === 1 ? "" : "s"} left`}
         </strong>
         <span style={{ opacity: 0.62 }}>

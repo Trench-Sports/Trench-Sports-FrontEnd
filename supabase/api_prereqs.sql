@@ -190,7 +190,7 @@ begin
 
   if v_plan = 'III' then
     raise exception
-      'Athlete email is required for Tier III programs (needed for Teamworks AMS athlete matching)'
+      'Athlete email is required for Dominate programs (needed for Teamworks AMS athlete matching)'
       using errcode = '23514',
             hint = 'Add an email for this athlete, or set programs.plan below III.';
   end if;

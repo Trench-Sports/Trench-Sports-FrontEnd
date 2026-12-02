@@ -164,7 +164,7 @@ begin
   raise exception
     'Plan limit reached: % (limit %, %). Upgrade to raise this cap.',
     p_what, p_limit,
-    case p_tier when 'none' then 'no active plan' else 'Tier ' || p_tier end
+    case p_tier when 'none' then 'no active plan' when 'I' then 'Train' when 'II' then 'Development' when 'III' then 'Dominate' else p_tier end
     using errcode = '54000';           -- program_limit_exceeded
 end;
 $$;
@@ -221,7 +221,7 @@ begin
       raise exception
         'Mode % is not included in this plan (%).',
         new.mode,
-        case v_tier when 'none' then 'no active plan' else 'Tier ' || v_tier end
+        case v_tier when 'none' then 'no active plan' when 'I' then 'Train' when 'II' then 'Development' when 'III' then 'Dominate' else v_tier end
         using errcode = '42501';
     end if;
     -- Default path: keep the data. It is invisible to every read surface
