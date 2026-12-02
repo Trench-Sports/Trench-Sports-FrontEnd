@@ -109,6 +109,12 @@ export interface ModeRolodexProps {
    * see the "NOT YET ENFORCED" note at the bottom of that file.
    */
   lockedModes?: SessionMode[];
+  /**
+   * Render outside the swipe deck (e.g. /m/home). Skips the /m/session route
+   * check and the deck portal host, and pins the panel to the viewport via a
+   * document.body portal instead.
+   */
+  standalone?: boolean;
 }
 
 // ─── Component ────────────────────────────────────────────────────────────────
@@ -123,6 +129,7 @@ export function ModeRolodex({
   saving = false,
   onSave,
   lockedModes = [],
+  standalone = false,
 }: ModeRolodexProps) {
   const isLocked = useCallback(
     (m: SessionMode) => lockedModes.includes(m),
@@ -130,18 +137,19 @@ export function ModeRolodex({
   );
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const rootRef      = useRef<HTMLDivElement>(null);
 
   // We portal the rolodex into the swipe deck's session panel so it shares
   // the panel's coordinate space — same width, slides off with the panel
   // during a horizontal swipe, hidden when the dashboard panel is active.
   const swipeCtx = useContext(SwipeDeckContext);
-  const portalHost = swipeCtx.sessionPanelEl;
+  const portalHost = standalone ? document.body : swipeCtx.sessionPanelEl;
 
   // The route check is still useful as a belt-and-suspenders: in development,
   // hot-reload can leave a stale host pointer briefly. If the URL isn't on the
   // session page we bail entirely.
   const loc = useLocation();
-  const onSessionPage = loc.pathname.startsWith("/m/session");
+  const onSessionPage = standalone || loc.pathname.startsWith("/m/session");
 
   // Continuous scroll position — integer = mode snapped to centre, fractional = mid-scroll
   const scrollPos  = useRef(0);
@@ -189,6 +197,42 @@ export function ModeRolodex({
     }
     prevSaveComplete.current = saveComplete;
   }, [saveComplete, sessionActive]);
+
+  // ── Tap outside to collapse ───────────────────────────────────────────────
+  // A tap anywhere off the open panel tucks it down to its handle peek, which
+  // can be tapped or pulled back up. That tap only dismisses: the click it
+  // would have produced is swallowed, so tapping the bag to close the wheel
+  // doesn't also start a session. Capture phase on document runs before
+  // React's root listeners and before the panel's own stopPropagation.
+  useEffect(() => {
+    if (!open) return;
+    let swallowUntil = 0;
+    const onDown = (e: PointerEvent) => {
+      const t = e.target as Node | null;
+      if (!t || rootRef.current?.contains(t)) return;
+      // The post-stop pills live in their own portal and open the panel.
+      if ((t as Element).closest?.(".ts-modePeek-dock")) return;
+      swallowUntil = performance.now() + 600;
+      setOpen(false);
+    };
+    const onClick = (e: MouseEvent) => {
+      if (performance.now() > swallowUntil) return;
+      swallowUntil = 0;
+      e.stopPropagation();
+      e.preventDefault();
+    };
+    document.addEventListener("pointerdown", onDown, true);
+    document.addEventListener("click", onClick, true);
+    return () => {
+      document.removeEventListener("pointerdown", onDown, true);
+      // Keep the click guard alive just long enough to eat the click that
+      // follows the pointerdown which closed the panel (this effect re-runs
+      // on that close, before the click fires).
+      const left = swallowUntil - performance.now();
+      if (left > 0) setTimeout(() => document.removeEventListener("click", onClick, true), left);
+      else document.removeEventListener("click", onClick, true);
+    };
+  }, [open]);
 
   // ── Post-stop bounce peek ─────────────────────────────────────────────────
   // When the user presses Stop on an active session we surface a viewport-
@@ -373,11 +417,12 @@ export function ModeRolodex({
 
   const rolodex = (
     <div
+      ref={rootRef}
       style={{
         // Anchored to the session panel — width tracks the panel exactly,
         // and translation by the deck's transform during a swipe carries the
         // rolodex with the page (no more "fixed-to-viewport" mismatch).
-        position: "absolute",
+        position: standalone ? "fixed" : "absolute",
         left: 0,
         right: 0,
         bottom: 0,
@@ -397,6 +442,15 @@ export function ModeRolodex({
       onTouchStart={onPanelTouchStart}
       onTouchMove={onPanelTouchMove}
       onTouchEnd={onPanelTouchEnd}
+      // Collapsed, the whole visible peek (arc + orb tops) is one big "open"
+      // target — the 4px handle alone is too small to hit reliably. Capture
+      // phase so a tap on a half-hidden orb opens the wheel instead of
+      // spinning it. Pulling the peek up still works via the touch handlers.
+      onClickCapture={(e) => {
+        if (open) return;
+        e.stopPropagation();
+        setOpen(true);
+      }}
       // Isolate the rolodex from the parent swipe deck. The deck listens for
       // pointer events at its container level and treats horizontal motion as
       // a page swipe — so dragging the orb scroll, or even tapping inside the

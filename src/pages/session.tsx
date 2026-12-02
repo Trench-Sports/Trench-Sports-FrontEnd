@@ -69,12 +69,18 @@ import {
   type ImpactUpload,
   type AccelCapture,
 } from "../bluetooth/impacts";
+import { SI_VERSION, countStrikeFrame, segmentStrikes, strikeGapsMs, strikeRateLog, strikeSiByEvent, type StrikeRun } from "../lib/strengthIndex";
 
 // ─── BLE / NUS constants (mirror of ble_connect.py) ──────────────────────────
 // These are the fallback values used when .env vars are absent.
 const NUS_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 const NUS_TX_CHAR      = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";  // ESP32 → app (notify)
 const NUS_RX_CHAR      = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";  // app → ESP32 (write)
+
+// Shown when a session is started before the bag has sent hello.
+const HELLO_WAIT_MSG =
+  "The bag hasn't identified itself yet, so this session can't be recorded correctly. " +
+  "Wait a moment, or disconnect and reconnect the bag.";
 
 // Resolved at runtime — prefers .env, falls back to constants above
 function getCharUuids() {
@@ -976,22 +982,9 @@ function hexAlpha(fraction: number) {
  * Per-event computed fields (no calibration needed):
  *   • iei_prev_ms   — wall-clock gap since previous event
  *   • angle_deg     — direction of hit centroid from grid center (0° = right, CCW+)
- *   • quality.strength_index (0–1000):
- *       Rate of force application — how fast the user reached peak voltage.
- *       rate           = peakMv / max(riseTimeMs, scanPeriodMs)             [mV/ms]
- *       MAX_RATE       = 3300 mV / (1000 / 120) ms  ≈ 396 mV/ms             [SI 1000 ceiling]
- *       baseSi         = clamp(rate / MAX_RATE, 0, 1) × 1000
- *       deload         = exp(-timeSincePeakMs / SI_DELOAD_TAU_MS)
- *       SI             = round(baseSi × deload)
- *
- *       The MAX_RATE ceiling is intentionally tied to Model III's 120 Hz scan period:
- *         • Model III (8.33 ms scan)  → can resolve up to 396 mV/ms → full 1000 reachable
- *         • Model II  (37 ms  scan)   → physically capped at 3300/37 ≈ 89 mV/ms → SI ≲ 225
- *       Slower hardware can't see fast impacts, so it can't score them — by design.
- *
- *       Deload ramp: once a cell hits v_peak, subsequent frames in the same sustained
- *       contact carry a growing timeSincePeak, so SI decays exponentially with a half-life
- *       of SI_DELOAD_TAU_MS × ln(2) ≈ 69 ms. Holding past the impact does not keep scoring.
+ *   • strength_index (0–1000): SI v2, one score per strike, shared by every
+ *       frame of that strike. Pad speed-to-peak and contact, blended with the
+ *       paired accelerometer peak on TSA-V. Defined in src/lib/strengthIndex.ts.
  */
 
 // ── helpers (module-level, no closure deps) ──────────────────────────────────
@@ -1016,7 +1009,9 @@ function eventAngleDeg(hits: RichHit[]): number | null {
   return +angleDeg.toFixed(1);
 }
 
-// SI scaling constants — exported for live-display callers and unit-level checks.
+// LIVE TILE ONLY — v1 per-frame SI with deload, Model III ceiling. Stored SI is
+// v2 (src/lib/strengthIndex.ts); these two scales do not match. Pending: move
+// this tile to per-strike v2 the way mobile/home.tsx's live feed already is.
 // MAX_SENSOR_MV          : ADC ceiling — 3.3 V rail in millivolts
 // SI_MAX_RATE_MV_PER_MS  : human/hardware ceiling — 3300 mV applied in one Model III
 //                          scan cycle (1000/120 ≈ 8.33 ms) → ~396 mV/ms → SI 1000.
@@ -1031,7 +1026,7 @@ const SI_MAX_RATE_MV_PER_MS = MAX_SENSOR_MV / (1000 / 120);   // ≈ 396 mV/ms
 const SI_DELOAD_TAU_MS      = 100;
 
 /**
- * Rate-based Strength Index — see uploadSession JSDoc for the formal definition.
+ * v1 rate-based Strength Index — live tile only (see above).
  *
  * @param peakMv          v_peak_mv for the event (highest voltage observed for the
  *                        dominant cell in this frame).
@@ -1253,13 +1248,19 @@ async function uploadSession(opts: {
     decayTimeMs: number;          // tEnd  − tPeak  (== timeSincePeak for this frame)
   };
 
+  // Segment the stream into strikes (idle-gap separated) and score each once —
+  // SI v2, shared with mobile/home.tsx via src/lib/strengthIndex.ts. TSA-V
+  // impacts pair to strikes by onset; G = 0 for strikes under impact_on.
+  const strikes   = segmentStrikes(frames, scanPeriodMs, { present: accelCapture?.present === true, impacts });
+  const siByEvent = strikeSiByEvent(strikes);
+
   const derived: EventDerived[] = frames.map((f, i) => {
     const iei       = i === 0 ? null : f.epoch_ms - frames[i - 1].epoch_ms;
     const cellCount = f.hits.length;
     const t         = eventTimingFromFrame(f);
-    // Rate-based SI: faster adapter sees faster impacts → higher achievable score.
-    // Sustained contacts deload exponentially via decayTime (== time-since-peak).
-    const si = strengthIndex(t.peakMv, t.riseTimeMs, scanPeriodMs, t.decayTimeMs);
+    // Strength Index = the SI of the strike this frame belongs to. Constant across
+    // the strike, so one hit = one score.
+    const si = siByEvent.get(f.event_id) ?? 0;
     return {
       iei,
       angle:       eventAngleDeg(f.hits),
@@ -1296,7 +1297,7 @@ async function uploadSession(opts: {
       decay_time_ms:   d.decayTimeMs,
       iei_prev_ms:     d.iei,
       angle_deg:       d.angle,
-      strength_index:  { value: d.si },
+      strength_index:  { value: d.si, version: SI_VERSION },
       impulse_index:   d.ii,
       // accuracy{} — stored in existing jsonb column, used by two modes:
       //   accuracy → { score }                               centroid 0–100
@@ -1370,16 +1371,19 @@ async function uploadSession(opts: {
 
   // ── 4. session_summaries ───────────────────────────────────────────────────
   const durationS = (endedAtMs - startedAtMs) / 1000;
-  const cadenceHz = durationS > 0 ? frames.length / durationS : 0;
+  const cadenceHz = durationS > 0 ? strikes.length / durationS : 0;
 
-  // IEI — wall-clock gaps between consecutive events
-  const ieiVals = derived.slice(1).map(d => d.iei as number);  // first is null
+  // IEI — device-clock gaps between strike onsets (frames batch per packet; see strikeGapsMs)
+  const ieiVals = strikeGapsMs(strikes);
 
   // Angles across all events
   const angleVals = derived.map(d => d.angle).filter((a): a is number => a !== null);
 
-  // Strength index across all events
-  const siVals = derived.map(d => d.si);
+  // Strength index across STRIKES (one value per hit, not per frame).
+  const siVals = strikes.map(s => s.si).filter(v => v > 0);
+
+  // Slope + paired-g distributions, for recalibrating the SI v2 constants.
+  const rateLog = strikeRateLog(strikes, scanPeriodMs);
 
   // Per-event timing distributions — collected from eventRows which already have
   // rise/decay/duration computed. Used to populate session_summaries aggregate columns.
@@ -1500,16 +1504,21 @@ async function uploadSession(opts: {
     const windows = Array.from(windowMap.entries())
       .sort(([a], [b]) => a - b)
       .map(([idx, wFrames]) => {
-        // Sort by sequence so intra-window slope is meaningful
-        const sorted = [...wFrames].sort((a, b) => (a.vol_hit_seq ?? 0) - (b.vol_hit_seq ?? 0));
-        // Rate-based SI — same formula as the stored per-event SI, evaluated
-        // per hit with the frame's own rise/decay window. No cadence component.
-        const siPerHit = sorted.map(f => {
-          const t = eventTimingFromFrame(f);
-          return strengthIndex(t.peakMv, t.riseTimeMs, scanPeriodMs, t.decayTimeMs);
-        });
-        // IEI between consecutive hits in this window (wall-clock ms)
-        const ieiWithin = sorted.slice(1).map((f, i) => f.epoch_ms - sorted[i].epoch_ms);
+        // One entry per strike, not per frame: frames sharing a vol_hit_seq are
+        // one strike. Keep each strike's first frame, ordered by sequence so the
+        // intra-window slope is meaningful.
+        const firstBySeq = new Map<number, BleFrame>();
+        for (const f of wFrames) {
+          if (f.vol_hit_seq == null) continue;
+          const cur = firstBySeq.get(f.vol_hit_seq);
+          if (!cur || f.t_device_ms < cur.t_device_ms) firstBySeq.set(f.vol_hit_seq, f);
+        }
+        const sorted = [...firstBySeq.entries()].sort(([a], [b]) => a - b).map(([, f]) => f);
+        // Same strike SI as the stored per-event value. No cadence component.
+        const siPerHit = sorted.map(f => siByEvent.get(f.event_id) ?? 0);
+        // IEI between consecutive strike onsets, on the device clock — batched
+        // frames share one wall-clock receive time.
+        const ieiWithin = sorted.slice(1).map((f, i) => Math.round(f.t_device_ms - sorted[i].t_device_ms));
 
         const avgSi  = siPerHit.length
           ? +(siPerHit.reduce((a, b) => a + b, 0) / siPerHit.length).toFixed(1)
@@ -1569,12 +1578,7 @@ async function uploadSession(opts: {
       : "stable";
 
     // Session-level SI values in chronological hit order for dashboard charting
-    const allHitSiValues = frames
-      .filter(f => f.vol_window_idx !== null)
-      .map(f => {
-        const t = eventTimingFromFrame(f);
-        return strengthIndex(t.peakMv, t.riseTimeMs, scanPeriodMs, t.decayTimeMs);
-      });
+    const allHitSiValues = windows.flatMap(w => w.si_values);
 
     return {
       windows,
@@ -1598,7 +1602,7 @@ async function uploadSession(opts: {
     ...(coreTeamId ? { core_team_id: coreTeamId } : {}),
     athlete_id:          athleteId,
     mode,
-    num_events:          frames.length,
+    num_events:          strikes.length,   // strikes, not BLE frames — events holds one row per frame
     session_duration_ms: endedAtMs - startedAtMs,
     cadence_hz_avg:      +cadenceHz.toFixed(3),
     cadence_hz_median:   +cadenceHz.toFixed(3),
@@ -1629,6 +1633,8 @@ async function uploadSession(opts: {
     //   windows[], si_fatigue_slope, etc → volume mode only
     quality: {
       strength_index: statSummary(siVals),
+      si_version:     SI_VERSION,
+      rate_log:       rateLog,
       ...(accuracyQuality  ?? {}),
       ...(reactionQuality  ?? {}),
       ...(targetQuality    ?? {}),
@@ -2118,6 +2124,9 @@ export default function Session() {
   const volHitsRef = useRef(0);
   const volWindowIdxRef = useRef(0);          // increments each time a new window opens
   const volWindowHitSeqRef = useRef(0);       // resets to 0 at the start of each window
+  // Strike segmentation inside the open volume window — the score counts
+  // strikes (countStrikeFrame), not frames × contact cells.
+  const volStrikeRunRef = useRef<StrikeRun>(null);
 
   // ── Accuracy mode state ───────────────────────────────────────────────────────
   const [avgAccuracy, setAvgAccuracy] = useState<number | null>(null);
@@ -2165,6 +2174,8 @@ export default function Session() {
 
   type FeedItem = { row: number; col: number; mv: number; key: string };
   const [feed, setFeed] = useState<FeedItem[]>([]);
+  const [strikeCount, setStrikeCount] = useState(0);   // strikes this session — the feed keeps only the last 60 rows
+  const strikeRunRef = useRef<StrikeRun>(null);
   const feedCounter = useRef(0);
 
   // Raw frames accumulated during session — written to Supabase on save
@@ -2298,6 +2309,7 @@ export default function Session() {
       volWindowEndsAt.current = windowEndTime;
       volWindowIdxRef.current += 1;
       volWindowHitSeqRef.current = 0;
+    volStrikeRunRef.current = null;
 
       // Play the signal tone
       playSignal("volume");
@@ -2373,6 +2385,22 @@ export default function Session() {
     if (volTickTimer.current) clearInterval(volTickTimer.current);
   }, [sessionActive]);
 
+  // The bag scans only between {"cmd":"start"} and {"cmd":"stop"}. Matrix frames
+  // outside a session mean the two have drifted apart — a stop write that failed,
+  // or a page reload that kept the native BLE link but lost the session — so
+  // re-send stop, at most every 2 s.
+  const lastIdleStopRef = useRef(0);
+  const stopIdleStream = useCallback(() => {
+    const now = performance.now();
+    if (now - lastIdleStopRef.current < 2000) return;
+    lastIdleStopRef.current = now;
+    const conn = connRef.current;
+    if (!conn) return;
+    void writeUtf8(conn, getCharUuids().RX, JSON.stringify({ cmd: "stop" }))
+      .then(() => console.log("[BLE] frames outside a session → sent cmd=stop"))
+      .catch(err => console.warn("[BLE] idle cmd=stop failed:", err));
+  }, []);
+
   // ── BLE notify handler ────────────────────────────────────────────────────────
   // Accepts a DataView directly — same signature used by both adapter paths.
   const handleNotify = useCallback((value: DataView) => {
@@ -2409,6 +2437,7 @@ export default function Session() {
       };
       setDeviceInfo(info);
       deviceInfoRef.current = info;
+      setBleError(prev => prev === HELLO_WAIT_MSG ? null : prev);
       // Battery rides on the hello from fw 1.4.4-c. Only apply when present so a
       // batt-less hello (older firmware) doesn't wipe a reading.
       const helloBatt = parseBatteryPct(obj);
@@ -2426,6 +2455,9 @@ export default function Session() {
           if (next && accelCaptureRef.current === sent) accelCaptureRef.current = next;
         });
       }
+      // hello arrives on every (re)subscribe. Outside a session, make sure the bag
+      // is not left scanning from a session this page no longer knows about.
+      if (!captureRef.current) stopIdleStream();
       // ── Device claim check ────────────────────────────────────────────────
       // Three outcomes:
       //   1. Claimed by a different program → disconnect immediately, show error.
@@ -2537,6 +2569,13 @@ export default function Session() {
       continue;
     }
 
+    // No session, no readings: drop matrix frames before they reach the grid,
+    // ripples, live feed or peak tiles, and tell the bag to stop scanning.
+    if (!captureRef.current) {
+      if (obj.type === "batch" || Array.isArray(obj.hits)) stopIdleStream();
+      continue;
+    }
+
     // ── Normalise both packet shapes into a list of { hits, t } frame objects ──
     // Model II  sends: { hits: [...], t: number }          → one frame per packet
     // Model III sends: { type:"batch", frames:[{hits,t}] } → N frames per packet
@@ -2572,7 +2611,7 @@ export default function Session() {
         setRxAttempts(a => a + 1);
         rxSumMs.current += rt;
         setRxBestMs(prev => prev === null ? rt : Math.min(prev, rt));
-        setRxAvgMs(Math.round((rxSumMs.current + rt) / (rxAttemptsRef.current + 1)));
+        setRxAvgMs(Math.round(rxSumMs.current / (rxAttemptsRef.current + 1)));   // rt is already in the sum
         setTimeout(() => scheduleNextReaction(), 2200);
         // Fall through to still display the hit on the grid
       }
@@ -2593,13 +2632,22 @@ export default function Session() {
       if (phase === "signal" && volWindowEndsAt.current !== null) {
         const stillOpen = performance.now() <= volWindowEndsAt.current;
         if (stillOpen) {
-          const hitCount = hits.length;
-          volHitsRef.current += hitCount;
-          setVolHits(volHitsRef.current);
-          // Stamp window index and hit sequence BEFORE the frame push below
-          pendingVolWindowIdxRef.current  = volWindowIdxRef.current;
-          pendingVolHitSeqRef.current     = volWindowHitSeqRef.current + 1;
-          volWindowHitSeqRef.current     += hitCount;
+          // One strike spans several scan frames and contact cells, so count
+          // strike onsets — counting hits.length per frame scored ~30 per punch.
+          const step = countStrikeFrame(volStrikeRunRef.current, frameT, hits);
+          volStrikeRunRef.current = step.run;
+          if (step.opened) {
+            volWindowHitSeqRef.current += 1;
+            volHitsRef.current         += 1;
+            setVolHits(volHitsRef.current);
+          }
+          // Stamp window index and strike sequence BEFORE the frame push below.
+          // Every frame of a strike shares its seq; held-over contact from
+          // before the first strike (seq 0) is left unstamped.
+          if (volWindowHitSeqRef.current > 0) {
+            pendingVolWindowIdxRef.current = volWindowIdxRef.current;
+            pendingVolHitSeqRef.current    = volWindowHitSeqRef.current;
+          }
         }
       }
     }
@@ -2720,6 +2768,11 @@ export default function Session() {
       row, col, mv, key: String(feedCounter.current++),
     }));
     setFeed(prev => [...newItems, ...prev].slice(0, 60));
+
+    // Strike count — same boundaries as segmentStrikes, so it matches the saved session.
+    const step = countStrikeFrame(strikeRunRef.current, frameT, hits);
+    strikeRunRef.current = step.run;
+    if (step.opened) setStrikeCount(n => n + 1);
 
     const batchMaxMv = Math.max(...hits.map(h => h[5]));        // h[5] = v_peak_mv
     setPeakMv(prev => Math.max(prev, batchMaxMv));               // all-time session peak (V tile)
@@ -3304,6 +3357,14 @@ export default function Session() {
 
   // ── Session controls ──────────────────────────────────────────────────────────
   const startSession = async () => {
+    // No hello yet means no device model, scan rate or accelerometer capture
+    // conditions: the session would save as Model II at 25 Hz and drop every
+    // impact. The bag sends hello only when notifications are (re)subscribed, so
+    // a page reload that kept the BLE link alive never gets one.
+    if (!deviceInfoRef.current) {
+      setBleError(HELLO_WAIT_MSG);
+      return;
+    }
     // Unlock audio context synchronously inside the user-gesture handler.
     // This satisfies iOS/Android's requirement that AudioContext be resumed
     // during a tap — all subsequent playSignal calls will reuse this context.
@@ -3338,6 +3399,8 @@ export default function Session() {
 
     setGrid(new Map());
     setFeed([]);
+    setStrikeCount(0);
+    strikeRunRef.current = null;
     setRipples([]);
     setPeakMv(0);
     liveSiPeakMvRef.current = 0;
@@ -3390,6 +3453,7 @@ export default function Session() {
     volWindowEndsAt.current = null;
     volWindowIdxRef.current = -1;       // first window open increments to 0
     volWindowHitSeqRef.current = 0;
+    volStrikeRunRef.current = null;
 
     // Kick off reaction sequence immediately
     if (sessionMode === "reaction") {
@@ -3624,6 +3688,8 @@ export default function Session() {
     frameIndex.current = 0;
     feedCounter.current = 0;
     setFeed([]);
+    setStrikeCount(0);
+    strikeRunRef.current = null;
     setGrid(new Map());
     setPeakMv(0);
     liveSiPeakMvRef.current = 0;
@@ -3721,7 +3787,7 @@ export default function Session() {
     : [
         { label: "Time",   value: formatTime(elapsedMs) },
         { label: "Events", value: String(sessionActive ? frameCount : framesRef.current.length), color: MODE_META.power.color },
-        { label: "Hits",   value: String(feed.length) },
+        { label: "Hits",   value: String(strikeCount) },
         { label: "Peak",   value: feedMetric === "si"
             ? (liveSi ? String(liveSi) : "—")
             : (peakMv ? (peakMv / 1000).toFixed(3) : "—"),
@@ -4315,7 +4381,7 @@ export default function Session() {
               )}
 
               {/* Connection error hint */}
-              {bleError && bleStatus === "disconnected" && (
+              {bleError && (bleStatus === "disconnected" || bleError === HELLO_WAIT_MSG) && (
                 <div style={{
                   marginTop: 10, padding: "9px 11px", borderRadius: 9,
                   background: "rgba(255,80,80,0.07)",
@@ -4376,7 +4442,7 @@ export default function Session() {
                 pointerEvents: "none",
               }}>
                 {[
-                  { label: "hits", value: String(feed.length) },
+                  { label: "hits", value: String(strikeCount) },
                   { label: "peak", value: peakMv ? `${(peakMv / 1000).toFixed(2)}V` : "—" },
                   { label: "time", value: formatTime(elapsedMs) },
                 ].map(s => (
@@ -4854,7 +4920,7 @@ export default function Session() {
           <div style={{ background: "var(--panel)", border: "1px solid var(--panel-border)", borderRadius: 16, padding: 16, flex: 1 }}>
             <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--muted)", marginBottom: 10, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span>Impact Feed</span>
-              {feed.length > 0 && <span style={{ fontWeight: 600, color: "var(--accent)", fontSize: 11 }}>{feed.length}</span>}
+              {feed.length > 0 && <span style={{ fontWeight: 600, color: "var(--accent)", fontSize: 11 }}>{strikeCount}</span>}
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 5, maxHeight: 340, overflowY: "auto" }}>
               {feed.length === 0 ? (

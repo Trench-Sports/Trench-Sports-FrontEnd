@@ -7,8 +7,9 @@ import {
   writeUtf8Native,
   type NativeAdapterConnection,
 } from "./adapter_native";
+import { disconnectSim, startNotificationsSim, writeUtf8Sim, type SimAdapterConnection } from "./adapter_sim";
 
-export type AdapterConnection = WebAdapterConnection | NativeAdapterConnection;
+export type AdapterConnection = WebAdapterConnection | NativeAdapterConnection | SimAdapterConnection;
 
 function normalizeUuid(u?: string) {
   const s = (u ?? "").trim();
@@ -91,6 +92,7 @@ export async function connectToAdapter(opts?: {
 
 export async function disconnect(conn: AdapterConnection | null) {
   if (!conn) return;
+  if (conn.kind === "sim") return disconnectSim(conn);
   if (conn.kind === "native") return disconnectNative(conn);
   return disconnectWeb(conn);
 }
@@ -103,6 +105,7 @@ export async function startNotifications(
   const uuid = normalizeUuid(characteristicUuid);
   if (!uuid) throw new Error("Missing notify characteristic UUID (VITE_BLE_CHAR_UUID_TX).");
 
+  if (conn.kind === "sim") return startNotificationsSim(conn, onValue);
   if (conn.kind === "native") return startNotificationsNative(conn, uuid, onValue);
   return startNotificationsWeb(conn, uuid, onValue);
 }
@@ -126,7 +129,9 @@ export async function writeUtf8(
   const uuid = normalizeUuid(characteristicUuid);
   if (!uuid) throw new Error("Missing write characteristic UUID (VITE_BLE_CHAR_UUID_RX).");
 
-  const write = () => conn.kind === "native"
+  const write = () => conn.kind === "sim"
+    ? writeUtf8Sim(conn, text)
+    : conn.kind === "native"
     ? writeUtf8Native(conn, uuid, text, opts)
     : writeUtf8Web(conn, uuid, text, opts);
   // Chain on the previous write's settlement, success or failure — one failed
@@ -149,6 +154,6 @@ export async function writeUtf8(
 // Returns null when called with null (callers may pass connRef.current).
 export function getConnectionDeviceId(conn: AdapterConnection | null): string | null {
   if (!conn) return null;
-  if (conn.kind === "native") return conn.deviceId;
+  if (conn.kind === "native" || conn.kind === "sim") return conn.deviceId;
   return conn.device?.id ?? null;
 }

@@ -5,7 +5,8 @@
 //   • No login / auth required (route is unguarded; this is the app's entry).
 //   • No athlete selection or queue — sessions are recorded anonymously and
 //     attributed to a per-device id (localStorage) instead of an athlete.
-//   • Power mode only — the ModeRolodex and mode cycling are removed.
+//   • ModeRolodex renders standalone (fixed to the viewport) since home lives
+//     outside the swipe deck. No entitlements here, so no modes are locked.
 //   • Captures device GPS at session start (toggle in Settings, on by default).
 // The BLE adapter, live bag grid, impact capture, and save pipeline are reused
 // from session.tsx unchanged.
@@ -29,7 +30,6 @@ import {
 import { initTheme } from "../../lib/themeManager";
 import { useSessionSettings, warnMsFor } from "../../lib/sessionSettings";
 import SessionSettingsModal from "../../components/sessionSettings";
-import tsLogoMark from "../../images/TS Logo Enhancement Set 2-01.png";
 import tsPowerBolt from "../../images/TS Logomark Power Bolt-01.png";
 import { useSignalAudio } from "../../hooks/signalAudio";
 import type { ZoneTarget, ZoneRow, ZoneCol } from "../../hooks/signalAudio";
@@ -62,6 +62,7 @@ import {
   modelBadge,
 } from "../../bluetooth/models";
 import { parseBatteryPct, lowBatteryAlerts, type BattAlertLevel } from "../../bluetooth/battery";
+import { connectToAdapterSim, scanForDevicesSim, stopScanSim, readSimEnabled, writeSimEnabled, type SimState } from "../../bluetooth/adapter_sim";
 import { configureImu, applyImuCfg } from "../../bluetooth/imuTelemetry";
 import BatteryBadge, { LowBatteryBanner } from "../../components/batteryBadge";
 import BagInfoPills from "../../components/bagInfoPills";
@@ -78,6 +79,22 @@ import {
   type ImpactUpload,
   type AccelCapture,
 } from "../../bluetooth/impacts";
+import {
+  IDLE_GAP_MS,
+  SI_VERSION,
+  accelTerm,
+  countStrikeFrame,
+  isFreshHit,
+  padTerm,
+  pairedPeakMg,
+  scoreStrike,
+  segmentStrikes,
+  strikeGapsMs,
+  strikeRateLog,
+  strikeSiByEvent,
+  type StrikeCell,
+  type StrikeRun,
+} from "../../lib/strengthIndex";
 
 import { ModeRolodex } from "../../components/modeRolodex";
 import { StrengthIndexInfo } from "../../components/strengthIndexInfo";
@@ -87,6 +104,11 @@ import { StrengthIndexInfo } from "../../components/strengthIndexInfo";
 const NUS_SERVICE_UUID = "6e400001-b5a3-f393-e0a9-e50e24dcca9e";
 const NUS_TX_CHAR      = "6e400003-b5a3-f393-e0a9-e50e24dcca9e";  // ESP32 → app (notify)
 const NUS_RX_CHAR      = "6e400002-b5a3-f393-e0a9-e50e24dcca9e";  // app → ESP32 (write)
+
+// Shown when a session is started before the bag has sent hello.
+const HELLO_WAIT_MSG =
+  "The bag hasn't identified itself yet, so this session can't be recorded correctly. " +
+  "Wait a moment, or disconnect and reconnect the bag.";
 
 // Resolved at runtime — prefers .env, falls back to constants above
 function getCharUuids() {
@@ -1287,7 +1309,7 @@ type SaveState = "idle" | "saving" | "saved" | "error";
 type SavedRecap = {
   mode:       string;   // session mode at save time
   events:     number;   // BLE frames recorded (one per detected impact event)
-  hits:       number;   // total cell contacts across all events
+  hits:       number;   // strikes (idle-gap-separated hits), same count as the live Hits tile
   peakMv:     number;   // highest voltage observed (mV) — 0 if none
   peakSi:     number;   // highest strength index observed — 0 if none
   durationMs: number;   // session wall-clock duration
@@ -1564,30 +1586,9 @@ function hexAlpha(fraction: number) {
  * Per-event computed fields (no calibration needed):
  *   • iei_prev_ms   — wall-clock gap since previous event
  *   • angle_deg     — direction of hit centroid from grid center (0° = right, CCW+)
- *   • quality.strength_index (0–1000):
- *       Rate of force DEVELOPMENT — the peak speed at which voltage rises, i.e. the
- *       steepest scan-to-scan climb during the strike (max instantaneous dV/dt):
- *         slope_i  = (mv_i − mv_{i-1}) / (t_i − t_{i-1})   per cell, per scan   [mV/ms]
- *         maxSlope = max over the rising edge of the contact                    [mV/ms]
- *         SI       = round(clamp(maxSlope / SI_MAX_SLOPE_MV_PER_MS, 0, 1) × 1000)
- *
- *       Why max slope (not peakMv / riseTime): a slow lean and an explosive snap can
- *       reach the same peak voltage, but only the snap has a steep dV/dt. A flat hold
- *       contributes slope 0 and the falling edge is negative (clamped to 0), so
- *       sustained pressure cannot inflate the score — it scores the first explosive
- *       rise and nothing else.
- *
- *       SI_MAX_SLOPE_MV_PER_MS is a SINGLE shared ceiling across all builds, so scores
- *       stay comparable. Slower hardware physically can't resolve as steep a slope
- *       (its scan period is the smallest measurable Δt), so it caps proportionally:
- *         • Model IV  (2.5 ms scan) → resolves up to ~1320 mV/ms → full 1000 reachable
- *         • Model III (8.33 ms scan)→ ~396 mV/ms ceiling → SI ≲ 300
- *         • Model II  (37 ms scan)  → ~89 mV/ms ceiling  → SI ≲ 68
- *
- *       The ceiling is PROVISIONAL (set to the IV hardware speed limit). logStrikeRates()
- *       records the real mV/ms distribution per session so it can be recalibrated to the
- *       elite-human peak slope — at which point SI 1000 = top of human ability, not
- *       top of hardware.
+ *   • strength_index (0–1000): SI v2, one score per strike, shared by every
+ *       frame of that strike. Pad speed-to-peak and contact, blended with the
+ *       paired accelerometer peak on TSA-V. Defined in src/lib/strengthIndex.ts.
  */
 
 // ── helpers (module-level, no closure deps) ──────────────────────────────────
@@ -1610,165 +1611,6 @@ function eventAngleDeg(hits: RichHit[]): number | null {
   const cC = hits.reduce((s, [, c, mv]) => s + c * mv, 0) / totalMv;
   const angleDeg = Math.atan2(cR - centerR, cC - centerC) * (180 / Math.PI);
   return +angleDeg.toFixed(1);
-}
-
-// SI scaling constants.
-// MAX_SENSOR_MV          : ADC ceiling — 3.3 V rail in millivolts.
-// HIT_THRESHOLD_MV       : firmware HIT_THRESHOLD_V (0.10 V). The voltage a cell is
-//                          assumed to have crossed up from at contact onset — used to
-//                          estimate the onset slope on a contact's first frame.
-// SI_FASTEST_SCAN_HZ     : scan rate of the fastest adapter shipping (Model IV).
-// SI_MAX_SLOPE_MV_PER_MS : the rising slope (mV/ms) that maps to SI 1000. SHARED across
-//                          all builds for cross-model comparability — slower builds can't
-//                          resolve as steep a slope (their scan period is the smallest
-//                          measurable Δt) so they cap proportionally lower.
-//                          PROVISIONAL: a full-rail climb in one Model IV scan
-//                          (3300 mV / 2.5 ms = 1320 mV/ms) = the hardware speed limit.
-//                          Recalibrate to the elite-human peak slope from logStrikeRates()
-//                          data so 1000 = top of human ability, not top of hardware.
-// SI_DELOAD_TAU_MS       : decay constant for the LIVE tile only — after the last steep
-//                          slope, the displayed SI decays to 0 (~69 ms half-life) so a
-//                          held contact visibly resets instead of staying pinned.
-const MAX_SENSOR_MV          = 3300;
-const HIT_THRESHOLD_MV       = 100;
-const SI_FASTEST_SCAN_HZ     = 400;                                  // Model IV (native C) nominal
-const SI_MAX_SLOPE_MV_PER_MS = MAX_SENSOR_MV / (1000 / SI_FASTEST_SCAN_HZ);   // = 1320 mV/ms
-const SI_DELOAD_TAU_MS       = 100;
-
-// Strength Index from a rising slope (mV/ms). 0 for non-positive slope (flat hold or
-// falling edge), so sustained pressure never scores. Shared ceiling across all builds.
-function siFromSlope(slopeMvPerMs: number): number {
-  if (!(slopeMvPerMs > 0)) return 0;
-  return Math.round(Math.max(0, Math.min(1, slopeMvPerMs / SI_MAX_SLOPE_MV_PER_MS)) * 1000);
-}
-
-// ── Strike segmentation ──────────────────────────────────────────────────────
-// A "strike" is one continuous contact: a run of frames with no gap longer than
-// IDLE_GAP_MS. We score ONE SI per strike (not per frame), so a single hit yields a
-// single, stable number instead of a noisy per-frame stream.
-const IDLE_GAP_MS = 90;
-
-// Per-strike cell accumulator (shared by the upload path and the live feed).
-type StrikeCell = { r: number; c: number; samples: { mv: number; t: number }[] };
-
-// 3-point median — drops an isolated single-sample saturation spike (e.g. a cell
-// momentarily railing to ~3.3 V) before slope is measured, while preserving a genuine
-// multi-sample rise.
-function median3(a: number, b: number, c: number): number {
-  return Math.max(Math.min(a, b), Math.min(Math.max(a, b), c));
-}
-
-// De-spiked peak voltage (mV) and steepest GENUINE rising slope (mV/ms) of one cell.
-// A 3-point median filter removes isolated single-sample spikes BEFORE both the peak
-// and the slope are taken — so a cell that momentarily rails doesn't get credited with
-// either a huge peak or a huge slope. Falls back to the onset estimate only when the
-// cell has a single sample (sub-scan rise on slow hardware, e.g. II).
-function cellRise(samples: { mv: number; t: number }[], scanPeriodMs: number): { peak: number; slope: number } {
-  const floorDt = Math.max(scanPeriodMs, 0.1);
-  if (samples.length === 0) return { peak: 0, slope: 0 };
-  if (samples.length === 1) {
-    const peak = samples[0].mv;
-    return { peak, slope: Math.max(0, (peak - HIT_THRESHOLD_MV) / floorDt) };
-  }
-  const mv = samples.map((s, i) =>
-    (i === 0 || i === samples.length - 1) ? s.mv : median3(samples[i - 1].mv, s.mv, samples[i + 1].mv));
-  let maxSlope = 0;
-  for (let i = 1; i < samples.length; i++) {
-    if (mv[i] > mv[i - 1]) {
-      const slope = (mv[i] - mv[i - 1]) / Math.max(samples[i].t - samples[i - 1].t, floorDt);
-      if (slope > maxSlope) maxSlope = slope;
-    }
-  }
-  const peak = Math.max(...mv);
-  // Never rose after de-spiking (flat/declining) → onset fallback from the peak.
-  if (maxSlope === 0) maxSlope = Math.max(0, (peak - HIT_THRESHOLD_MV) / floorDt);
-  return { peak, slope: maxSlope };
-}
-
-// Score one strike from its DOMINANT cell — the cell with the highest DE-SPIKED peak,
-// so a neighbouring cell that merely blips to the rail (high raw peak, removed by the
-// median filter) can't hijack the score. SI is that cell's rise rate.
-function scoreStrike(cells: Map<number, StrikeCell>, scanPeriodMs: number):
-    { r: number; c: number; peakMv: number; slope: number; si: number; cellCount: number } | null {
-  let best: { r: number; c: number; peak: number; slope: number } | null = null;
-  for (const cell of cells.values()) {
-    const cr = cellRise(cell.samples, scanPeriodMs);
-    if (!best || cr.peak > best.peak) best = { r: cell.r, c: cell.c, peak: cr.peak, slope: cr.slope };
-  }
-  if (!best) return null;
-  return { r: best.r, c: best.c, peakMv: best.peak, slope: best.slope, si: siFromSlope(best.slope), cellCount: cells.size };
-}
-
-type Strike = {
-  tStart: number; tEnd: number;
-  r: number; c: number; peakMv: number; slope: number; si: number; cellCount: number;
-  eventIds: string[];
-};
-
-// Split the frame stream into idle-gap-separated strikes and score each once.
-function segmentStrikes(frames: BleFrame[], scanPeriodMs: number): Strike[] {
-  const strikes: Strike[] = [];
-  let cur: { tStart: number; tEnd: number; eventIds: string[]; cells: Map<number, StrikeCell> } | null = null;
-
-  const close = () => {
-    if (!cur) return;
-    const sc = scoreStrike(cur.cells, scanPeriodMs);
-    if (sc) strikes.push({ tStart: cur.tStart, tEnd: cur.tEnd, eventIds: cur.eventIds, ...sc });
-    cur = null;
-  };
-
-  for (const f of frames) {
-    if (!f.hits.length) continue;
-    const ft = f.t_device_ms;
-    if (cur && ft - cur.tEnd > IDLE_GAP_MS) close();
-    if (!cur) cur = { tStart: ft, tEnd: ft, eventIds: [], cells: new Map() };
-    cur.tEnd = ft;
-    cur.eventIds.push(f.event_id);
-    for (const h of f.hits) {
-      const key = h[0] * 100 + h[1];
-      let cell = cur.cells.get(key);
-      if (!cell) { cell = { r: h[0], c: h[1], samples: [] }; cur.cells.set(key, cell); }
-      cell.samples.push({ mv: h[2], t: ft });
-    }
-  }
-  close();
-  return strikes;
-}
-
-// Map each frame's event_id to the SI of the strike it belongs to, so the per-frame
-// events table stays intact while every frame in a strike shares one stable SI.
-function strikeSiByEvent(strikes: Strike[]): Map<string, number> {
-  const m = new Map<string, number>();
-  for (const s of strikes) for (const id of s.eventIds) m.set(id, s.si);
-  return m;
-}
-
-// Rate-logging — records the per-session distribution of rising slopes (mV/ms) so the
-// SI ceiling can later be recalibrated to elite-human ability. Logs a one-line summary
-// to the console and returns a stats object persisted in session_summaries.quality.
-function logStrikeRates(
-  strikes:      Strike[],
-  scanPeriodMs: number,
-  deviceModel:  string,
-): { count: number; max: number; mean: number; p50: number; p90: number; p95: number; scan_period_ms: number } | null {
-  const slopes = strikes.map(s => s.slope).filter(s => s > 0).sort((a, b) => a - b);
-  if (!slopes.length) return null;
-  const q = (p: number) => slopes[Math.min(slopes.length - 1, Math.floor(p * slopes.length))];
-  const stats = {
-    count:          slopes.length,
-    max:            +slopes[slopes.length - 1].toFixed(2),
-    mean:           +(slopes.reduce((a, b) => a + b, 0) / slopes.length).toFixed(2),
-    p50:            +q(0.50).toFixed(2),
-    p90:            +q(0.90).toFixed(2),
-    p95:            +q(0.95).toFixed(2),
-    scan_period_ms: scanPeriodMs,
-  };
-  console.log(
-    `[SI] ${deviceModel} rate-log (mV/ms): n=${stats.count} max=${stats.max} ` +
-    `mean=${stats.mean} p50=${stats.p50} p90=${stats.p90} p95=${stats.p95} ` +
-    `| ceiling=${SI_MAX_SLOPE_MV_PER_MS} → peak SI=${siFromSlope(stats.max)}`,
-  );
-  return stats;
 }
 
 /**
@@ -1843,9 +1685,8 @@ async function uploadSession(opts: {
   athleteId:    string | null;
   coreTeamId:   string | null;
   createdBy:    string | null;
-  // Anonymous device id + capture location (MVP /m/home only).
+  // Anonymous device id (MVP /m/home only).
   deviceUid?:   string | null;
-  location?:    { lat: number; lng: number; accuracy_m: number } | null;
   frames:       BleFrame[];
   startedAtMs:  number;
   endedAtMs:    number;
@@ -1879,7 +1720,7 @@ async function uploadSession(opts: {
 
   const {
     sessionId, programId, athleteId, coreTeamId,
-    createdBy, deviceUid = null, location = null,
+    createdBy, deviceUid = null,
     frames, startedAtMs, endedAtMs, mode = "power",
     deviceModel = "TSII", samplingHz = 25, scanPeriodMs = SCAN_PERIOD_MS_DEFAULT,
     rxBestMs = null, rxAvgMs = null, rxAttempts = 0,
@@ -1921,7 +1762,6 @@ async function uploadSession(opts: {
     raw:           _rawArr,
     ...(deviceId ? { device_id: deviceId } : {}),
     ...(deviceUid ? { device_uid: deviceUid } : {}),
-    ...(location  ? { location } : {}),
   }, { onConflict: "id", ignoreDuplicates: true });
   if (sessErr) {
     sessionUploadStageFailed({ session_id: sessionId, stage: "sessions", error_code: sessErr.message?.slice(0, 64) });
@@ -1973,7 +1813,8 @@ async function uploadSession(opts: {
 
   // Segment the stream into strikes (idle-gap separated) and score each once from its
   // dominant cell. Every frame in a strike shares that one SI — see segmentStrikes.
-  const strikes      = segmentStrikes(frames, scanPeriodMs);
+  // TSA-V impacts pair to strikes by onset; G = 0 for strikes under impact_on.
+  const strikes      = segmentStrikes(frames, scanPeriodMs, { present: accelCapture?.present === true, impacts });
   const siByEvent    = strikeSiByEvent(strikes);
 
   const derived: EventDerived[] = frames.map((f, i) => {
@@ -2019,7 +1860,7 @@ async function uploadSession(opts: {
       decay_time_ms:   d.decayTimeMs,
       iei_prev_ms:     d.iei,
       angle_deg:       d.angle,
-      strength_index:  { value: d.si },
+      strength_index:  { value: d.si, version: SI_VERSION },
       impulse_index:   d.ii,
       // accuracy{} — stored in existing jsonb column, used by two modes:
       //   accuracy → { score }                               centroid 0–100
@@ -2093,10 +1934,10 @@ async function uploadSession(opts: {
 
   // ── 4. session_summaries ───────────────────────────────────────────────────
   const durationS = (endedAtMs - startedAtMs) / 1000;
-  const cadenceHz = durationS > 0 ? frames.length / durationS : 0;
+  const cadenceHz = durationS > 0 ? strikes.length / durationS : 0;
 
-  // IEI — wall-clock gaps between consecutive events
-  const ieiVals = derived.slice(1).map(d => d.iei as number);  // first is null
+  // IEI — device-clock gaps between strike onsets (frames batch per packet; see strikeGapsMs)
+  const ieiVals = strikeGapsMs(strikes);
 
   // Angles across all events
   const angleVals = derived.map(d => d.angle).filter((a): a is number => a !== null);
@@ -2107,7 +1948,8 @@ async function uploadSession(opts: {
 
   // Rate-logging — per-session mV/ms distribution (one per strike) for recalibrating
   // the SI ceiling to elite-human ability.
-  const rateLog = logStrikeRates(strikes, scanPeriodMs, deviceModel);
+  const rateLog = strikeRateLog(strikes, scanPeriodMs);
+  if (rateLog) console.log(`[SI] ${deviceModel} v${SI_VERSION} rate-log`, rateLog);
 
   // Per-event timing distributions — collected from eventRows which already have
   // rise/decay/duration computed. Used to populate session_summaries aggregate columns.
@@ -2228,12 +2070,21 @@ async function uploadSession(opts: {
     const windows = Array.from(windowMap.entries())
       .sort(([a], [b]) => a - b)
       .map(([idx, wFrames]) => {
-        // Sort by sequence so intra-window slope is meaningful
-        const sorted = [...wFrames].sort((a, b) => (a.vol_hit_seq ?? 0) - (b.vol_hit_seq ?? 0));
+        // One entry per strike, not per frame: frames sharing a vol_hit_seq are
+        // one strike. Keep each strike's first frame, ordered by sequence so the
+        // intra-window slope is meaningful.
+        const firstBySeq = new Map<number, BleFrame>();
+        for (const f of wFrames) {
+          if (f.vol_hit_seq == null) continue;
+          const cur = firstBySeq.get(f.vol_hit_seq);
+          if (!cur || f.t_device_ms < cur.t_device_ms) firstBySeq.set(f.vol_hit_seq, f);
+        }
+        const sorted = [...firstBySeq.entries()].sort(([a], [b]) => a - b).map(([, f]) => f);
         // Per-strike SI looked up per hit (every frame in a strike shares its SI).
         const siPerHit = sorted.map(f => siByEvent.get(f.event_id) ?? 0);
-        // IEI between consecutive hits in this window (wall-clock ms)
-        const ieiWithin = sorted.slice(1).map((f, i) => f.epoch_ms - sorted[i].epoch_ms);
+        // IEI between consecutive strike onsets, on the device clock — batched
+        // frames share one wall-clock receive time.
+        const ieiWithin = sorted.slice(1).map((f, i) => Math.round(f.t_device_ms - sorted[i].t_device_ms));
 
         const avgSi  = siPerHit.length
           ? +(siPerHit.reduce((a, b) => a + b, 0) / siPerHit.length).toFixed(1)
@@ -2293,9 +2144,7 @@ async function uploadSession(opts: {
       : "stable";
 
     // Session-level SI values in chronological hit order for dashboard charting
-    const allHitSiValues = frames
-      .filter(f => f.vol_window_idx !== null)
-      .map(f => siByEvent.get(f.event_id) ?? 0);
+    const allHitSiValues = windows.flatMap(w => w.si_values);
 
     return {
       windows,
@@ -2319,7 +2168,7 @@ async function uploadSession(opts: {
     ...(coreTeamId ? { core_team_id: coreTeamId } : {}),
     athlete_id:          athleteId,
     mode,
-    num_events:          frames.length,
+    num_events:          strikes.length,   // strikes, not BLE frames — events holds one row per frame
     session_duration_ms: endedAtMs - startedAtMs,
     cadence_hz_avg:      +cadenceHz.toFixed(3),
     cadence_hz_median:   +cadenceHz.toFixed(3),
@@ -2350,7 +2199,8 @@ async function uploadSession(opts: {
     //   windows[], si_fatigue_slope, etc → volume mode only
     quality: {
       strength_index: statSummary(siVals),
-      rate_log:       rateLog,   // mV/ms slope distribution — for SI ceiling calibration
+      si_version:     SI_VERSION,
+      rate_log:       rateLog,   // slope + paired-g distributions — for SI recalibration
       ...(accuracyQuality  ?? {}),
       ...(reactionQuality  ?? {}),
       ...(targetQuality    ?? {}),
@@ -2693,27 +2543,6 @@ export default function Home() {
     }
   }, []);
 
-  // ── Geolocation ──────────────────────────────────────────────────────────────
-  // Captured at session start when the Location setting is on (default). The
-  // latest fix is held in a ref and attached to the saved session row. Denied
-  // or unavailable → stays null and the save proceeds without coordinates.
-  const geoRef = useRef<{ lat: number; lng: number; accuracy_m: number } | null>(null);
-  const captureLocation = useCallback(() => {
-    if (!sessionSettings.locationEnabled) { geoRef.current = null; return; }
-    if (typeof navigator === "undefined" || !navigator.geolocation) return;
-    navigator.geolocation.getCurrentPosition(
-      pos => {
-        geoRef.current = {
-          lat: pos.coords.latitude,
-          lng: pos.coords.longitude,
-          accuracy_m: pos.coords.accuracy,
-        };
-      },
-      () => { /* permission denied / unavailable — leave null */ },
-      { enableHighAccuracy: false, timeout: 8_000, maximumAge: 300_000 },
-    );
-  }, [sessionSettings.locationEnabled]);
-
   // ── Athletes ─────────────────────────────────────────────────────────────────
   const [athletes,        setAthletes]        = useState<Athlete[]>([]);
   const [athleteFilter,   setAthleteFilter]   = useState("");
@@ -2999,6 +2828,13 @@ export default function Home() {
   const otaAuthRef = useRef<((ok: boolean) => void) | null>(null);          // ← {type:"auth_ok"|"auth_err"}
 
   const connRef      = useRef<AdapterConnection | null>(null);  // active adapter connection
+  // ── Simulated bag (team demo / flow testing) ──────────────────────────────
+  // simEnabled is the toggle; a connection made while it is on is a "sim"
+  // AdapterConnection that feeds fake strikes through the real notify path.
+  // isSimConn() is what gates side effects (uploads, telemetry) — it follows the
+  // live connection, so flipping the toggle mid-session can't upload fake data.
+  const [simEnabled, setSimEnabled] = useState<boolean>(() => readSimEnabled());
+  const isSimConn = () => connRef.current?.kind === "sim";
   const assemblerRef = useRef(new ChunkAssembler());
   // Mirrors deviceInfo state — readable inside handleNotify without closure staleness.
   // Updated synchronously in the hello handler before any data frames arrive.
@@ -3022,7 +2858,8 @@ export default function Home() {
       const diag = getBluetoothDiagnostics();
       if (!diag.hasRequestDevice) {
         setBleSupported(false);
-        setBleStatus("unsupported");
+        // With the simulated bag on, there's nothing unsupported to report.
+        if (!readSimEnabled()) setBleStatus("unsupported");
       }
     }
   }, []);
@@ -3105,6 +2942,9 @@ export default function Home() {
   const volHitsRef = useRef(0);
   const volWindowIdxRef = useRef(0);          // increments each time a new window opens
   const volWindowHitSeqRef = useRef(0);       // resets to 0 at the start of each window
+  // Strike segmentation inside the open volume window — the score counts
+  // strikes (countStrikeFrame), not frames × contact cells.
+  const volStrikeRunRef = useRef<StrikeRun>(null);
 
   // ── Accuracy mode state ───────────────────────────────────────────────────────
   const [avgAccuracy, setAvgAccuracy] = useState<number | null>(null);
@@ -3140,15 +2980,18 @@ export default function Home() {
   const [now,     setNow]     = useState(Date.now());
   const [peakMv,  setPeakMv]  = useState(0);   // all-time session peak voltage (mV)
   const [peakSi,  setPeakSi]  = useState(0);   // all-time session peak Strength Index (max slope SI)
+  const [strikeCount, setStrikeCount] = useState(0);   // strikes scored this session — the feed keeps only the last 60
   // Live strike accumulator — collects the cells of the in-progress contact so it can
   // be scored once (one feed row per hit) when it closes on an idle gap. Mirrors
   // segmentStrikes; lastWallMs lets the flush timer close the trailing strike.
-  const liveStrikeRef = useRef<{ lastT: number; lastWallMs: number; cells: Map<number, StrikeCell> } | null>(null);
+  const liveStrikeRef = useRef<{ tOnset: number; prevEndT: number; lastT: number; lastWallMs: number; cells: Map<number, StrikeCell> } | null>(null);
+  // Device time of the last frame of the previous live strike — see isFreshHit.
+  const liveStrikePrevEndRef = useRef(-Infinity);
   const [ripples, setRipples] = useState<Array<{ id: number; x: number | string; y: number | string; color: string }>>([]);
   const rippleIdRef = useRef(0);
 
   // One impact-feed row per strike: dominant cell, its peak voltage, and the strike SI.
-  type FeedItem = { r: number; c: number; peakMv: number; si: number; cellCount: number; key: string };
+  type FeedItem = { r: number; c: number; peakMv: number; si: number; cellCount: number; peakMg: number | null; key: string };
   const [feed, setFeed] = useState<FeedItem[]>([]);
   const feedCounter = useRef(0);
 
@@ -3283,6 +3126,7 @@ export default function Home() {
       volWindowEndsAt.current = windowEndTime;
       volWindowIdxRef.current += 1;
       volWindowHitSeqRef.current = 0;
+    volStrikeRunRef.current = null;
 
       // Play the signal tone
       playSignal("volume");
@@ -3355,14 +3199,31 @@ export default function Home() {
     const s = liveStrikeRef.current;
     if (!s) return;
     liveStrikeRef.current = null;
+    liveStrikePrevEndRef.current = s.lastT;
     const sp = deviceInfoRef.current?.scanPeriodMs ?? SCAN_PERIOD_MS_DEFAULT;
-    const sc = scoreStrike(s.cells, sp);
+    // The impact frame fires on the accelerometer FSM's falling edge, a few ms
+    // after onset — well inside the IDLE_GAP_MS that closes this strike.
+    const accelPresent = accelCaptureRef.current?.present === true;
+    const peakMg = accelPresent ? pairedPeakMg(impactsRef.current, s.tOnset) : null;
+    const sc = scoreStrike(s.cells, sp, peakMg, accelPresent);
     if (!sc) return;
+    if (import.meta.env.DEV) {
+      // Calibration aid: what each term contributed, next to the v1 score this
+      // strike would have got (slope / 1320 mV/ms, the old home.tsx ceiling).
+      const v = padTerm(sc.slope, sc.contactMv);
+      console.log(
+        `[SI v2] R${sc.r}C${sc.c} cells=${sc.cellCount} slope=${sc.slope.toFixed(0)}mV/ms ` +
+        `contact=${sc.contactMv}mV V=${v.toFixed(2)} | ` +
+        (accelPresent ? `g=${sc.peakMg === null ? "none" : (sc.peakMg / 1000).toFixed(1)} G=${accelTerm(sc.peakMg).toFixed(2)} | ` : "no accel | ") +
+        `SI=${sc.si} (v1 ${Math.round(Math.min(1, sc.slope / 1320) * 1000)})`,
+      );
+    }
     setFeed(prev => [{
-      r: sc.r, c: sc.c, peakMv: sc.peakMv, si: sc.si, cellCount: sc.cellCount,
+      r: sc.r, c: sc.c, peakMv: sc.peakMv, si: sc.si, cellCount: sc.cellCount, peakMg: sc.peakMg,
       key: String(feedCounter.current++),
     }, ...prev].slice(0, 60));
     setPeakSi(prev => Math.max(prev, sc.si));
+    setStrikeCount(n => n + 1);
   }, []);
 
   // Flush timer — closes the trailing strike once frames stop arriving for IDLE_GAP_MS,
@@ -3375,6 +3236,22 @@ export default function Home() {
     }, 40);
     return () => clearInterval(id);
   }, [sessionActive, closeLiveStrike]);
+
+  // The bag scans only between {"cmd":"start"} and {"cmd":"stop"}. Matrix frames
+  // outside a session mean the two have drifted apart — a stop write that failed,
+  // or a page reload that kept the native BLE link but lost the session — so
+  // re-send stop, at most every 2 s.
+  const lastIdleStopRef = useRef(0);
+  const stopIdleStream = useCallback(() => {
+    const now = performance.now();
+    if (now - lastIdleStopRef.current < 2000) return;
+    lastIdleStopRef.current = now;
+    const conn = connRef.current;
+    if (!conn) return;
+    void writeUtf8(conn, getCharUuids().RX, JSON.stringify({ cmd: "stop" }))
+      .then(() => console.log("[BLE] frames outside a session → sent cmd=stop"))
+      .catch(err => console.warn("[BLE] idle cmd=stop failed:", err));
+  }, []);
 
   // ── BLE notify handler ────────────────────────────────────────────────────────
   // Accepts a DataView directly — same signature used by both adapter paths.
@@ -3412,6 +3289,7 @@ export default function Home() {
       };
       setDeviceInfo(info);
       deviceInfoRef.current = info;
+      setBleError(prev => prev === HELLO_WAIT_MSG ? null : prev);
       // Capture conditions for impact_events rows. Null when the adapter has no
       // accelerometer, or declares one without usable detection thresholds.
       accelCaptureRef.current = captureFromHello(obj, info.hasAccel, timing.samplingHz);
@@ -3430,6 +3308,9 @@ export default function Home() {
           if (next && accelCaptureRef.current === sent) accelCaptureRef.current = next;
         });
       }
+      // hello arrives on every (re)subscribe. Outside a session, make sure the bag
+      // is not left scanning from a session this page no longer knows about.
+      if (!captureRef.current) stopIdleStream();
       // ── Device claim check ────────────────────────────────────────────────
       // Three outcomes:
       //   1. Claimed by a different program → disconnect immediately, show error.
@@ -3541,6 +3422,13 @@ export default function Home() {
       continue;
     }
 
+    // No session, no readings: drop matrix frames before they reach the grid,
+    // ripples, live feed or peak tiles, and tell the bag to stop scanning.
+    if (!captureRef.current) {
+      if (obj.type === "batch" || Array.isArray(obj.hits)) stopIdleStream();
+      continue;
+    }
+
     // ── Normalise both packet shapes into a list of { hits, t } frame objects ──
     // Model II  sends: { hits: [...], t: number }          → one frame per packet
     // Model III sends: { type:"batch", frames:[{hits,t}] } → N frames per packet
@@ -3576,7 +3464,7 @@ export default function Home() {
         setRxAttempts(a => a + 1);
         rxSumMs.current += rt;
         setRxBestMs(prev => prev === null ? rt : Math.min(prev, rt));
-        setRxAvgMs(Math.round((rxSumMs.current + rt) / (rxAttemptsRef.current + 1)));
+        setRxAvgMs(Math.round(rxSumMs.current / (rxAttemptsRef.current + 1)));   // rt is already in the sum
         setTimeout(() => scheduleNextReaction(), 2200);
         // Fall through to still display the hit on the grid
       }
@@ -3597,13 +3485,22 @@ export default function Home() {
       if (phase === "signal" && volWindowEndsAt.current !== null) {
         const stillOpen = performance.now() <= volWindowEndsAt.current;
         if (stillOpen) {
-          const hitCount = hits.length;
-          volHitsRef.current += hitCount;
-          setVolHits(volHitsRef.current);
-          // Stamp window index and hit sequence BEFORE the frame push below
-          pendingVolWindowIdxRef.current  = volWindowIdxRef.current;
-          pendingVolHitSeqRef.current     = volWindowHitSeqRef.current + 1;
-          volWindowHitSeqRef.current     += hitCount;
+          // One strike spans several scan frames and contact cells, so count
+          // strike onsets — counting hits.length per frame scored ~30 per punch.
+          const step = countStrikeFrame(volStrikeRunRef.current, frameT, hits);
+          volStrikeRunRef.current = step.run;
+          if (step.opened) {
+            volWindowHitSeqRef.current += 1;
+            volHitsRef.current         += 1;
+            setVolHits(volHitsRef.current);
+          }
+          // Stamp window index and strike sequence BEFORE the frame push below.
+          // Every frame of a strike shares its seq; held-over contact from
+          // before the first strike (seq 0) is left unstamped.
+          if (volWindowHitSeqRef.current > 0) {
+            pendingVolWindowIdxRef.current = volWindowIdxRef.current;
+            pendingVolHitSeqRef.current    = volWindowHitSeqRef.current;
+          }
         }
       }
     }
@@ -3727,10 +3624,16 @@ export default function Home() {
       const prevStrike = liveStrikeRef.current;
       if (prevStrike && frameT - prevStrike.lastT > IDLE_GAP_MS) closeLiveStrike();
       const strike = liveStrikeRef.current
-        ?? (liveStrikeRef.current = { lastT: frameT, lastWallMs: performance.now(), cells: new Map() });
+        ?? (liveStrikeRef.current = {
+          tOnset: Infinity, prevEndT: liveStrikePrevEndRef.current,
+          lastT: frameT, lastWallMs: performance.now(), cells: new Map(),
+        });
       strike.lastT      = frameT;
       strike.lastWallMs = performance.now();
       for (const h of hits) {
+        // Held-over contact (resting load, an unreleased press) is not this strike.
+        if (!isFreshHit(h, strike.prevEndT)) continue;
+        if (h[3] < strike.tOnset) strike.tOnset = h[3];   // h[3] = firmware cell onset
         const key = h[0] * 100 + h[1];
         let cell = strike.cells.get(key);
         if (!cell) { cell = { r: h[0], c: h[1], samples: [] }; strike.cells.set(key, cell); }
@@ -3876,12 +3779,23 @@ export default function Home() {
   // Passing already-connected deviceIds keeps the same physical bag from being
   // picked twice — iOS Core Bluetooth would otherwise silently re-use the
   // existing connection and the second hello packet would never arrive.
-  const openNativePicker = useCallback((opts?: { excludeDeviceIds?: string[] }): Promise<ScannedDevice | null> => {
+  const openNativePicker = useCallback((opts?: { excludeDeviceIds?: string[]; sim?: boolean }): Promise<ScannedDevice | null> => {
     return new Promise(resolve => {
       pickerResolveRef.current = resolve;
       setPickerDevices([]);
       setPickerScanning(true);
       setPickerOpen(true);
+
+      // Simulated bag: same sheet, same scan → pick → connect steps, but the
+      // "nearby bags" come from the simulator instead of the radio.
+      if (opts?.sim) {
+        scanForDevicesSim({
+          namePrefix: getBleNamePrefixes().primary,
+          durationMs: 10_000,
+          onUpdate: devices => setPickerDevices(devices),
+        }).finally(() => setPickerScanning(false));
+        return;
+      }
 
       scanForDevices({
         durationMs: 10_000,
@@ -3897,21 +3811,51 @@ export default function Home() {
   const closePicker = useCallback((picked: ScannedDevice | null) => {
     setPickerOpen(false);
     setPickerScanning(false);
-    stopScan();
+    if (isNativeApp()) stopScan();   // the sheet also opens on web for the simulated bag
+    stopScanSim();
     pickerResolveRef.current?.(picked);
     pickerResolveRef.current = null;
   }, []);
 
   const connectBle = useCallback(async () => {
-    if (!bleSupported) return;
+    if (!bleSupported && !simEnabled) return;
     setBleStatus("scanning");
     setBleError(null);
     const _bleT0 = Date.now();
-    bleConnectAttempted(isNativeApp() ? "ios" : "web", 0);
+    if (!simEnabled) bleConnectAttempted(isNativeApp() ? "ios" : "web", 0);
     try {
       let conn: AdapterConnection;
 
-      if (isNativeApp()) {
+      if (simEnabled) {
+        // ── Simulated bag: the real picker sheet lists simulated nearby bags;
+        // the user picks one exactly as they would on the native app. The sim
+        // reads live mode state through these refs so its strikes answer each
+        // mode's cues.
+        const picked = await openNativePicker({ sim: true });
+        if (!picked) {
+          setBleStatus("idle");
+          setBleError(null);
+          return;
+        }
+        conn = await connectToAdapterSim({
+          device: picked,
+          getState: (): SimState => ({
+            mode:     sessionModeRef.current,
+            rxPhase:  rxPhaseRef.current as SimState["rxPhase"],
+            volPhase: volPhaseRef.current as SimState["volPhase"],
+            tgtPhase: tgtPhaseRef.current as SimState["tgtPhase"],
+            tgtZone:  tgtZoneRef.current,
+          }),
+          onDisconnect: () => {
+            setBleStatus("disconnected");
+            setDeviceInfo(null);
+            setBatteryPct(null);
+            captureRef.current = false;
+            connRef.current    = null;
+            setSessionActive(false);
+          },
+        });
+      } else if (isNativeApp()) {
         // ── Native path: show our own in-app picker ─────────────────────────
         // Opens a bottom sheet that runs a live BLE scan and lists all nearby
         // devices. The user taps one; we connect directly — no OS picker, no
@@ -3998,6 +3942,7 @@ export default function Home() {
       await adapterStartNotifications(conn, TX, handleNotify);
 
       setBleStatus("connected");
+      if (conn.kind === "sim") { setConnectAttempt(0); return; }
       bleConnectSucceeded({
         duration_ms: Date.now() - _bleT0,
         device_model: deviceModelFor(deviceInfoRef.current?.hw),
@@ -4046,7 +3991,7 @@ export default function Home() {
         setBleError("Could not connect. Make sure the bag is powered on and no other device is already connected to it.");
       }
     }
-  }, [bleSupported, handleNotify, openNativePicker, connectAttempt]);
+  }, [bleSupported, simEnabled, handleNotify, openNativePicker, connectAttempt]);
 
   const disconnectBle = useCallback(async () => {
     captureRef.current = false;
@@ -4368,15 +4313,18 @@ export default function Home() {
 
   // ── Session controls ──────────────────────────────────────────────────────────
   const startSession = async () => {
+    // No hello yet means no device model, scan rate or accelerometer capture
+    // conditions: the session would save as Model II at 25 Hz and drop every
+    // impact. The bag sends hello only when notifications are (re)subscribed, so
+    // a page reload that kept the BLE link alive never gets one.
+    if (!deviceInfoRef.current) {
+      setBleError(HELLO_WAIT_MSG);
+      return;
+    }
     // Unlock audio context synchronously inside the user-gesture handler.
     // This satisfies iOS/Android's requirement that AudioContext be resumed
     // during a tap — all subsequent playSignal calls will reuse this context.
     unlockAudio();
-
-    // Capture where this session is being recorded (if the user left the
-    // Location setting on). Fires inside the tap gesture so the OS permission
-    // prompt is tied to a user action. The async fix lands before save.
-    captureLocation();
 
     sessionIdRef.current = genSessionId();
     framesRef.current    = [];
@@ -4410,7 +4358,9 @@ export default function Home() {
     setRipples([]);
     setPeakMv(0);
     setPeakSi(0);
+    setStrikeCount(0);
     liveStrikeRef.current = null;
+    liveStrikePrevEndRef.current = -Infinity;
     setElapsedMs(0);
     setSaveState("idle");
     setSaveError(null);
@@ -4420,7 +4370,7 @@ export default function Home() {
     startTimeRef.current = Date.now();
     captureRef.current   = true;
     setSessionActive(true);
-    sessionStarted({
+    if (!isSimConn()) sessionStarted({
       mode: sessionMode,
       num_bags: 1 + (MULTIBAG_ENABLED ? slotsRef.current.size : 0),
       session_id: sessionIdRef.current,
@@ -4464,6 +4414,7 @@ export default function Home() {
     volWindowEndsAt.current = null;
     volWindowIdxRef.current = -1;       // first window open increments to 0
     volWindowHitSeqRef.current = 0;
+    volStrikeRunRef.current = null;
 
     // Kick off reaction sequence immediately
     if (sessionMode === "reaction") {
@@ -4499,7 +4450,7 @@ export default function Home() {
 
   const stopSession = async (reason: "user" | "auto_timeout" | "disconnect" | "error" = "user") => {
     captureRef.current = false;
-    sessionStopped({
+    if (!isSimConn()) sessionStopped({
       duration_ms: startTimeRef.current ? Date.now() - startTimeRef.current : undefined,
       event_count: framesRef.current.length,
       reason,
@@ -4553,7 +4504,7 @@ export default function Home() {
   // ── Save to Supabase ──────────────────────────────────────────────────────────
   const saveSession = async () => {
     // MVP: no athlete / user / program. Anonymous rows are attributed by
-    // device_uid + location instead, so only the Supabase client is required.
+    // device_uid instead, so only the Supabase client is required.
     if (!supabase) return;
     // Allow save if primary OR any secondary slot has frames
     const primaryHasFrames = framesRef.current.length > 0;
@@ -4581,7 +4532,6 @@ export default function Home() {
         coreTeamId:  null,
         createdBy:   null,
         deviceUid:   deviceUidRef.current || null,
-        location:    geoRef.current,
         frames:      framesRef.current,
         impacts:      impactsRef.current,
         impactRejects: impactRejectsRef.current,
@@ -4624,7 +4574,6 @@ export default function Home() {
         coreTeamId:  null,
         createdBy:   null,
         deviceUid:   deviceUidRef.current || null,
-        location:    geoRef.current,
         frames:      slot.frames,
         impacts:      slot.impacts,
         impactRejects: slot.impactRejects,
@@ -4643,9 +4592,17 @@ export default function Home() {
     // so the recording survives until wifi returns. Result is "uploaded" (hit
     // Supabase), "queued" (saved offline, will auto-sync), or "lost" (couldn't
     // even write to IndexedDB — a genuine error).
+    // Simulated sessions run the whole save flow (spinner, recap, queue
+    // advance) but never touch Supabase or the offline outbox.
+    const simSave = isSimConn();
     const saveOneBag = async (
       payload: { sessionId: string } & Record<string, unknown>,
     ): Promise<"uploaded" | "queued" | "lost"> => {
+      if (simSave) {
+        await new Promise(r => setTimeout(r, 700));
+        console.log(`[sim] session ${payload.sessionId} "saved" locally — ${(payload.frames as unknown[]).length} events, not uploaded`);
+        return "uploaded";
+      }
       try {
         await uploadSession(payload as any);
         return "uploaded";
@@ -4690,7 +4647,7 @@ export default function Home() {
 
     // If we just saved while online, opportunistically drain any sessions that
     // were queued during an earlier offline stretch.
-    if (queued === 0) void flushOutbox();
+    if (queued === 0 && !simSave) void flushOutbox();
 
     {
       // Capture a recap snapshot of the primary session for the Stats card.
@@ -4699,18 +4656,21 @@ export default function Home() {
       if (primaryHasFrames) {
         const savedFrames = framesRef.current;
         const scanMs = deviceInfo?.scanPeriodMs ?? SCAN_PERIOD_MS_DEFAULT;
-        const recapStrikes = segmentStrikes(savedFrames, scanMs);
-        let totalHits = 0;
+        // Same accel context as the upload and the live feed, or the recap scores
+        // pad-only and every railed strike reads exactly 900.
+        const recapStrikes = segmentStrikes(savedFrames, scanMs, {
+          present: accelCaptureRef.current?.present === true,
+          impacts: impactsRef.current,
+        });
         let peakMvSnap = 0;
         for (const f of savedFrames) {
-          totalHits += f.hits.length;
           for (const h of f.hits) if (h[5] > peakMvSnap) peakMvSnap = h[5];
         }
         const peakSiSnap = recapStrikes.reduce((m, s) => Math.max(m, s.si), 0);
         setLastSaved({
           mode:       sessionMode,
           events:     savedFrames.length,
-          hits:       totalHits,
+          hits:       recapStrikes.length,
           peakMv:     peakMvSnap,
           peakSi:     peakSiSnap,
           durationMs: elapsedMs,
@@ -4746,7 +4706,7 @@ export default function Home() {
 
   // ── Discard session — wipes accumulated frames without saving ─────────────────
   const discardSession = () => {
-    sessionDiscarded({
+    if (!isSimConn()) sessionDiscarded({
       duration_ms: startTimeRef.current ? Date.now() - startTimeRef.current : undefined,
       session_id: sessionIdRef.current,
     });
@@ -4759,7 +4719,9 @@ export default function Home() {
     setGrid(new Map());
     setPeakMv(0);
     setPeakSi(0);
+    setStrikeCount(0);
     liveStrikeRef.current = null;
+    liveStrikePrevEndRef.current = -Infinity;
     setElapsedMs(0);
     setSaveState("idle");
     setSaveError(null);
@@ -4851,7 +4813,7 @@ export default function Home() {
     : [
         { label: "Time",   value: formatTime(elapsedMs) },
         { label: "Events", value: String(sessionActive ? frameCount : framesRef.current.length), color: MODE_META.power.color },
-        { label: "Hits",   value: String(feed.length) },
+        { label: "Hits",   value: String(strikeCount) },
         { label: "Peak",   value: feedMetric === "si"
             ? (peakSi ? String(peakSi) : "—")
             : (peakMv ? (peakMv / 1000).toFixed(3) : "—"),
@@ -4870,11 +4832,10 @@ export default function Home() {
   // Wave 1 #2 — Horizontal swipe on the bag cycles modes (only when the bag is
   // connected and a session isn't running). Suppresses the synthesized click
   // that would otherwise fire startSession() at the end of a swipe.
-  // MVP is power-only: pass `false` so horizontal bag swipes never cycle modes.
   const bagSwipe = useBagModeSwipe(
     sessionMode,
     setSessionMode,
-    false,
+    bleStatus === "connected" && !sessionActive,
   );
 
   // Wave 2 #4 — Focus mode. Double-click/double-tap the bag to collapse both
@@ -4956,7 +4917,7 @@ export default function Home() {
           key:         "primary",
           grid,
           label:       deviceInfo?.id ?? "Bag 1",
-          hitCount:    feed.length,
+          hitCount:    strikeCount,
           peakMv,
           status:      "connected" as const,
           // Bag identity color (index 0) — mirrors the LED pushed on connect.
@@ -5109,6 +5070,13 @@ export default function Home() {
                   animation: bleStatus === "scanning" ? "tsBlink 1s ease-in-out infinite" : "none",
                 }} />
                 <span style={{ fontSize: 13, color: statusConfig.color, fontWeight: 600, whiteSpace: "nowrap" }}>{statusConfig.label}</span>
+                {bleStatus === "connected" && connRef.current?.kind === "sim" && (
+                  <span style={{
+                    fontSize: 9, fontWeight: 800, letterSpacing: "0.08em", padding: "2px 6px",
+                    borderRadius: 6, color: "#00dcff", border: "1px solid rgba(0,220,255,0.4)",
+                    background: "rgba(0,220,255,0.08)", whiteSpace: "nowrap",
+                  }}>SIM</span>
+                )}
                 {deviceInfo && bleStatus === "connected" && (
                   <BagInfoPills
                     id={deviceInfo.id} fw={deviceInfo.fw}
@@ -5337,10 +5305,68 @@ export default function Home() {
                   status, firmware/OTA, connect/disconnect — so this is where
                   the inline mode chips used to be. */}
 
+              {/* ── Simulated bag toggle (team demo / flow testing) ──────────── */}
+              {/* Locked while a bag is connected — disconnect to switch, so a   */}
+              {/* real session can never be half-simulated.                      */}
+              {(() => {
+                const locked = bleStatus === "connected" || bleStatus === "scanning";
+                const toggle = () => {
+                  if (locked) return;
+                  const next = !simEnabled;
+                  setSimEnabled(next);
+                  writeSimEnabled(next);
+                  setBleError(null);
+                  if (!next && !bleSupported) setBleStatus("unsupported");
+                  else if (bleStatus === "unsupported" || bleStatus === "disconnected") setBleStatus("idle");
+                };
+                return (
+                  <div style={{ marginBottom: 12 }}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={simEnabled}
+                      aria-label="Simulated bag"
+                      onClick={toggle}
+                      disabled={locked}
+                      title={locked ? "Disconnect to switch between a real and simulated bag" : undefined}
+                      style={{
+                        width: "100%", display: "flex", alignItems: "center", gap: 10,
+                        padding: "9px 11px", borderRadius: 10, textAlign: "left",
+                        background: simEnabled ? "rgba(0,220,255,0.08)" : "var(--btn-bg)",
+                        border: simEnabled ? "1px solid rgba(0,220,255,0.35)" : "1px solid var(--btn-border)",
+                        color: "var(--text)", cursor: locked ? "default" : "pointer",
+                        opacity: locked && !simEnabled ? 0.5 : 1,
+                        transition: "all 160ms ease",
+                      }}
+                    >
+                      <span style={{ flex: 1, minWidth: 0 }}>
+                        <span style={{ display: "block", fontSize: 12, fontWeight: 700 }}>Simulated bag</span>
+                        <span style={{ display: "block", fontSize: 10, color: "var(--muted)", marginTop: 2, lineHeight: 1.35 }}>
+                          {simEnabled
+                            ? "Demo mode — fake strikes, sessions are not uploaded"
+                            : "Try the full flow without a bag"}
+                        </span>
+                      </span>
+                      <span aria-hidden style={{
+                        position: "relative", width: 34, height: 20, borderRadius: 10, flexShrink: 0,
+                        background: simEnabled ? "#00dcff" : "rgba(127,127,127,0.35)",
+                        transition: "background 160ms ease",
+                      }}>
+                        <span style={{
+                          position: "absolute", top: 2, left: simEnabled ? 16 : 2,
+                          width: 16, height: 16, borderRadius: "50%", background: "#fff",
+                          boxShadow: "0 1px 3px rgba(0,0,0,0.35)", transition: "left 160ms ease",
+                        }} />
+                      </span>
+                    </button>
+                  </div>
+                );
+              })()}
+
               {bleStatus !== "connected" ? (
                 <button
                   onClick={connectBle}
-                  disabled={!bleSupported || bleStatus === "scanning"}
+                  disabled={(!bleSupported && !simEnabled) || bleStatus === "scanning"}
                   style={{
                     width: "100%", padding: "10px 0", borderRadius: 11,
                     fontWeight: 700, fontSize: 13, cursor: "pointer",
@@ -5353,6 +5379,8 @@ export default function Home() {
                 >
                   {bleStatus === "scanning"
                     ? "Scanning…"
+                    : simEnabled
+                    ? "Connect Simulated Bag"
                     : bleStatus === "disconnected"
                     ? `Retry Connection${connectAttempt > 1 ? ` (${connectAttempt})` : ""}`
                     : "Connect to Bag"}
@@ -5372,7 +5400,7 @@ export default function Home() {
               )}
 
               {/* Connection error hint */}
-              {bleError && bleStatus === "disconnected" && (
+              {bleError && (bleStatus === "disconnected" || bleError === HELLO_WAIT_MSG) && (
                 <div style={{
                   marginTop: 10, padding: "9px 11px", borderRadius: 9,
                   background: "rgba(255,80,80,0.07)",
@@ -5388,7 +5416,7 @@ export default function Home() {
                 </div>
               )}
 
-              {!bleSupported && (
+              {!bleSupported && !simEnabled && (
                 <p style={{ fontSize: 12, color: "#ff6060", margin: "10px 0 0", lineHeight: 1.5 }}>
                   Web Bluetooth is not supported in this browser. Use Chrome or Edge on desktop, or open the Trench Sports app on your phone.
                 </p>
@@ -5546,7 +5574,7 @@ export default function Home() {
             {sessionActive && (() => {
               const modeColor = MODE_META[sessionMode].color;
               const isHits   = topMetric === "hits";
-              const topValue = isHits ? String(feed.length) : String(frameCount);
+              const topValue = isHits ? String(strikeCount) : String(frameCount);
               // Both tiles show the all-time session peak: peak SI (best strike) and
               // peak voltage. Peak SI only rises on a fast rise — a slow press/hold
               // produces no slope, so it can't inflate the score.
@@ -5868,25 +5896,6 @@ export default function Home() {
               />
             )}
 
-            {/* Watermark logo, centered behind the hit grid */}
-            <img
-              src={tsLogoMark}
-              alt=""
-              aria-hidden="true"
-              style={{
-                position: "absolute",
-                top: "50%",
-                left: "50%",
-                transform: "translate(-50%, -50%)",
-                width: "85%",
-                maxWidth: 360,
-                opacity: 0.14,
-                pointerEvents: "none",
-                userSelect: "none",
-                zIndex: 0,
-              }}
-            />
-
             {/* Hit grid — torso-wide, full height, like the sensor pad */}
             <div style={bagTorsoStyle}>
               <div style={{
@@ -6174,7 +6183,7 @@ export default function Home() {
           <div style={{ background: "var(--panel)", border: "1px solid var(--panel-border)", borderRadius: 16, padding: 16, flex: 1 }}>
             <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.08em", textTransform: "uppercase", color: "var(--muted)", marginBottom: 10, display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span>Impact Feed</span>
-              {feed.length > 0 && <span style={{ fontWeight: 600, color: "var(--accent)", fontSize: 11 }}>{feed.length}</span>}
+              {feed.length > 0 && <span style={{ fontWeight: 600, color: "var(--accent)", fontSize: 11 }}>{strikeCount}</span>}
             </div>
             <div style={{ display: "flex", flexDirection: "column", gap: 5, maxHeight: 340, overflowY: "auto" }}>
               {feed.length === 0 ? (
@@ -6215,6 +6224,11 @@ export default function Home() {
                   </span>
                   {feedMetric === "si" ? (
                     <span style={{ fontWeight: 700, fontVariantNumeric: "tabular-nums", color: "#b400ff" }}>
+                      {h.peakMg !== null && (
+                        <span style={{ fontSize: 10, fontWeight: 500, color: "var(--muted)", marginRight: 6 }}>
+                          {(h.peakMg / 1000).toFixed(1)}g
+                        </span>
+                      )}
                       {h.si || "—"}
                       <span style={{ fontSize: 10, fontWeight: 500, color: "var(--muted)", marginLeft: 2 }}>SI</span>
                     </span>
@@ -6244,8 +6258,17 @@ export default function Home() {
         />
       )}
 
-      {/* Mode Rolodex removed for the MVP — power is the only mode. The
-          post-session Save / Discard controls live in the right-column card. */}
+      <ModeRolodex
+        standalone
+        connected={bleStatus === "connected"}
+        sessionActive={sessionActive}
+        mode={sessionMode}
+        onModeSelect={setSessionMode}
+        saveComplete={saveState === "saved"}
+        canSave={canSave && !sessionSettings.autoSave}
+        saving={saveState === "saving"}
+        onSave={saveSession}
+      />
 
       <style>{`
         @keyframes tsSheetUp {
