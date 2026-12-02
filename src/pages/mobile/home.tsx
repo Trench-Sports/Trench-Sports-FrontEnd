@@ -62,6 +62,7 @@ import {
   modelBadge,
 } from "../../bluetooth/models";
 import { parseBatteryPct, lowBatteryAlerts, type BattAlertLevel } from "../../bluetooth/battery";
+import { connectToAdapterSim, scanForDevicesSim, stopScanSim, readSimEnabled, writeSimEnabled, type SimState } from "../../bluetooth/adapter_sim";
 import { configureImu, applyImuCfg } from "../../bluetooth/imuTelemetry";
 import BatteryBadge, { LowBatteryBanner } from "../../components/batteryBadge";
 import BagInfoPills from "../../components/bagInfoPills";
@@ -82,14 +83,17 @@ import {
   IDLE_GAP_MS,
   SI_VERSION,
   accelTerm,
+  countStrikeFrame,
   isFreshHit,
   padTerm,
   pairedPeakMg,
   scoreStrike,
   segmentStrikes,
+  strikeGapsMs,
   strikeRateLog,
   strikeSiByEvent,
   type StrikeCell,
+  type StrikeRun,
 } from "../../lib/strengthIndex";
 
 import { ModeRolodex } from "../../components/modeRolodex";
@@ -1930,10 +1934,10 @@ async function uploadSession(opts: {
 
   // ── 4. session_summaries ───────────────────────────────────────────────────
   const durationS = (endedAtMs - startedAtMs) / 1000;
-  const cadenceHz = durationS > 0 ? frames.length / durationS : 0;
+  const cadenceHz = durationS > 0 ? strikes.length / durationS : 0;
 
-  // IEI — wall-clock gaps between consecutive events
-  const ieiVals = derived.slice(1).map(d => d.iei as number);  // first is null
+  // IEI — device-clock gaps between strike onsets (frames batch per packet; see strikeGapsMs)
+  const ieiVals = strikeGapsMs(strikes);
 
   // Angles across all events
   const angleVals = derived.map(d => d.angle).filter((a): a is number => a !== null);
@@ -2066,12 +2070,21 @@ async function uploadSession(opts: {
     const windows = Array.from(windowMap.entries())
       .sort(([a], [b]) => a - b)
       .map(([idx, wFrames]) => {
-        // Sort by sequence so intra-window slope is meaningful
-        const sorted = [...wFrames].sort((a, b) => (a.vol_hit_seq ?? 0) - (b.vol_hit_seq ?? 0));
+        // One entry per strike, not per frame: frames sharing a vol_hit_seq are
+        // one strike. Keep each strike's first frame, ordered by sequence so the
+        // intra-window slope is meaningful.
+        const firstBySeq = new Map<number, BleFrame>();
+        for (const f of wFrames) {
+          if (f.vol_hit_seq == null) continue;
+          const cur = firstBySeq.get(f.vol_hit_seq);
+          if (!cur || f.t_device_ms < cur.t_device_ms) firstBySeq.set(f.vol_hit_seq, f);
+        }
+        const sorted = [...firstBySeq.entries()].sort(([a], [b]) => a - b).map(([, f]) => f);
         // Per-strike SI looked up per hit (every frame in a strike shares its SI).
         const siPerHit = sorted.map(f => siByEvent.get(f.event_id) ?? 0);
-        // IEI between consecutive hits in this window (wall-clock ms)
-        const ieiWithin = sorted.slice(1).map((f, i) => f.epoch_ms - sorted[i].epoch_ms);
+        // IEI between consecutive strike onsets, on the device clock — batched
+        // frames share one wall-clock receive time.
+        const ieiWithin = sorted.slice(1).map((f, i) => Math.round(f.t_device_ms - sorted[i].t_device_ms));
 
         const avgSi  = siPerHit.length
           ? +(siPerHit.reduce((a, b) => a + b, 0) / siPerHit.length).toFixed(1)
@@ -2131,9 +2144,7 @@ async function uploadSession(opts: {
       : "stable";
 
     // Session-level SI values in chronological hit order for dashboard charting
-    const allHitSiValues = frames
-      .filter(f => f.vol_window_idx !== null)
-      .map(f => siByEvent.get(f.event_id) ?? 0);
+    const allHitSiValues = windows.flatMap(w => w.si_values);
 
     return {
       windows,
@@ -2157,7 +2168,7 @@ async function uploadSession(opts: {
     ...(coreTeamId ? { core_team_id: coreTeamId } : {}),
     athlete_id:          athleteId,
     mode,
-    num_events:          frames.length,
+    num_events:          strikes.length,   // strikes, not BLE frames — events holds one row per frame
     session_duration_ms: endedAtMs - startedAtMs,
     cadence_hz_avg:      +cadenceHz.toFixed(3),
     cadence_hz_median:   +cadenceHz.toFixed(3),
@@ -2817,6 +2828,13 @@ export default function Home() {
   const otaAuthRef = useRef<((ok: boolean) => void) | null>(null);          // ← {type:"auth_ok"|"auth_err"}
 
   const connRef      = useRef<AdapterConnection | null>(null);  // active adapter connection
+  // ── Simulated bag (team demo / flow testing) ──────────────────────────────
+  // simEnabled is the toggle; a connection made while it is on is a "sim"
+  // AdapterConnection that feeds fake strikes through the real notify path.
+  // isSimConn() is what gates side effects (uploads, telemetry) — it follows the
+  // live connection, so flipping the toggle mid-session can't upload fake data.
+  const [simEnabled, setSimEnabled] = useState<boolean>(() => readSimEnabled());
+  const isSimConn = () => connRef.current?.kind === "sim";
   const assemblerRef = useRef(new ChunkAssembler());
   // Mirrors deviceInfo state — readable inside handleNotify without closure staleness.
   // Updated synchronously in the hello handler before any data frames arrive.
@@ -2840,7 +2858,8 @@ export default function Home() {
       const diag = getBluetoothDiagnostics();
       if (!diag.hasRequestDevice) {
         setBleSupported(false);
-        setBleStatus("unsupported");
+        // With the simulated bag on, there's nothing unsupported to report.
+        if (!readSimEnabled()) setBleStatus("unsupported");
       }
     }
   }, []);
@@ -2923,6 +2942,9 @@ export default function Home() {
   const volHitsRef = useRef(0);
   const volWindowIdxRef = useRef(0);          // increments each time a new window opens
   const volWindowHitSeqRef = useRef(0);       // resets to 0 at the start of each window
+  // Strike segmentation inside the open volume window — the score counts
+  // strikes (countStrikeFrame), not frames × contact cells.
+  const volStrikeRunRef = useRef<StrikeRun>(null);
 
   // ── Accuracy mode state ───────────────────────────────────────────────────────
   const [avgAccuracy, setAvgAccuracy] = useState<number | null>(null);
@@ -3104,6 +3126,7 @@ export default function Home() {
       volWindowEndsAt.current = windowEndTime;
       volWindowIdxRef.current += 1;
       volWindowHitSeqRef.current = 0;
+    volStrikeRunRef.current = null;
 
       // Play the signal tone
       playSignal("volume");
@@ -3441,7 +3464,7 @@ export default function Home() {
         setRxAttempts(a => a + 1);
         rxSumMs.current += rt;
         setRxBestMs(prev => prev === null ? rt : Math.min(prev, rt));
-        setRxAvgMs(Math.round((rxSumMs.current + rt) / (rxAttemptsRef.current + 1)));
+        setRxAvgMs(Math.round(rxSumMs.current / (rxAttemptsRef.current + 1)));   // rt is already in the sum
         setTimeout(() => scheduleNextReaction(), 2200);
         // Fall through to still display the hit on the grid
       }
@@ -3462,13 +3485,22 @@ export default function Home() {
       if (phase === "signal" && volWindowEndsAt.current !== null) {
         const stillOpen = performance.now() <= volWindowEndsAt.current;
         if (stillOpen) {
-          const hitCount = hits.length;
-          volHitsRef.current += hitCount;
-          setVolHits(volHitsRef.current);
-          // Stamp window index and hit sequence BEFORE the frame push below
-          pendingVolWindowIdxRef.current  = volWindowIdxRef.current;
-          pendingVolHitSeqRef.current     = volWindowHitSeqRef.current + 1;
-          volWindowHitSeqRef.current     += hitCount;
+          // One strike spans several scan frames and contact cells, so count
+          // strike onsets — counting hits.length per frame scored ~30 per punch.
+          const step = countStrikeFrame(volStrikeRunRef.current, frameT, hits);
+          volStrikeRunRef.current = step.run;
+          if (step.opened) {
+            volWindowHitSeqRef.current += 1;
+            volHitsRef.current         += 1;
+            setVolHits(volHitsRef.current);
+          }
+          // Stamp window index and strike sequence BEFORE the frame push below.
+          // Every frame of a strike shares its seq; held-over contact from
+          // before the first strike (seq 0) is left unstamped.
+          if (volWindowHitSeqRef.current > 0) {
+            pendingVolWindowIdxRef.current = volWindowIdxRef.current;
+            pendingVolHitSeqRef.current    = volWindowHitSeqRef.current;
+          }
         }
       }
     }
@@ -3747,12 +3779,23 @@ export default function Home() {
   // Passing already-connected deviceIds keeps the same physical bag from being
   // picked twice — iOS Core Bluetooth would otherwise silently re-use the
   // existing connection and the second hello packet would never arrive.
-  const openNativePicker = useCallback((opts?: { excludeDeviceIds?: string[] }): Promise<ScannedDevice | null> => {
+  const openNativePicker = useCallback((opts?: { excludeDeviceIds?: string[]; sim?: boolean }): Promise<ScannedDevice | null> => {
     return new Promise(resolve => {
       pickerResolveRef.current = resolve;
       setPickerDevices([]);
       setPickerScanning(true);
       setPickerOpen(true);
+
+      // Simulated bag: same sheet, same scan → pick → connect steps, but the
+      // "nearby bags" come from the simulator instead of the radio.
+      if (opts?.sim) {
+        scanForDevicesSim({
+          namePrefix: getBleNamePrefixes().primary,
+          durationMs: 10_000,
+          onUpdate: devices => setPickerDevices(devices),
+        }).finally(() => setPickerScanning(false));
+        return;
+      }
 
       scanForDevices({
         durationMs: 10_000,
@@ -3768,21 +3811,51 @@ export default function Home() {
   const closePicker = useCallback((picked: ScannedDevice | null) => {
     setPickerOpen(false);
     setPickerScanning(false);
-    stopScan();
+    if (isNativeApp()) stopScan();   // the sheet also opens on web for the simulated bag
+    stopScanSim();
     pickerResolveRef.current?.(picked);
     pickerResolveRef.current = null;
   }, []);
 
   const connectBle = useCallback(async () => {
-    if (!bleSupported) return;
+    if (!bleSupported && !simEnabled) return;
     setBleStatus("scanning");
     setBleError(null);
     const _bleT0 = Date.now();
-    bleConnectAttempted(isNativeApp() ? "ios" : "web", 0);
+    if (!simEnabled) bleConnectAttempted(isNativeApp() ? "ios" : "web", 0);
     try {
       let conn: AdapterConnection;
 
-      if (isNativeApp()) {
+      if (simEnabled) {
+        // ── Simulated bag: the real picker sheet lists simulated nearby bags;
+        // the user picks one exactly as they would on the native app. The sim
+        // reads live mode state through these refs so its strikes answer each
+        // mode's cues.
+        const picked = await openNativePicker({ sim: true });
+        if (!picked) {
+          setBleStatus("idle");
+          setBleError(null);
+          return;
+        }
+        conn = await connectToAdapterSim({
+          device: picked,
+          getState: (): SimState => ({
+            mode:     sessionModeRef.current,
+            rxPhase:  rxPhaseRef.current as SimState["rxPhase"],
+            volPhase: volPhaseRef.current as SimState["volPhase"],
+            tgtPhase: tgtPhaseRef.current as SimState["tgtPhase"],
+            tgtZone:  tgtZoneRef.current,
+          }),
+          onDisconnect: () => {
+            setBleStatus("disconnected");
+            setDeviceInfo(null);
+            setBatteryPct(null);
+            captureRef.current = false;
+            connRef.current    = null;
+            setSessionActive(false);
+          },
+        });
+      } else if (isNativeApp()) {
         // ── Native path: show our own in-app picker ─────────────────────────
         // Opens a bottom sheet that runs a live BLE scan and lists all nearby
         // devices. The user taps one; we connect directly — no OS picker, no
@@ -3869,6 +3942,7 @@ export default function Home() {
       await adapterStartNotifications(conn, TX, handleNotify);
 
       setBleStatus("connected");
+      if (conn.kind === "sim") { setConnectAttempt(0); return; }
       bleConnectSucceeded({
         duration_ms: Date.now() - _bleT0,
         device_model: deviceModelFor(deviceInfoRef.current?.hw),
@@ -3917,7 +3991,7 @@ export default function Home() {
         setBleError("Could not connect. Make sure the bag is powered on and no other device is already connected to it.");
       }
     }
-  }, [bleSupported, handleNotify, openNativePicker, connectAttempt]);
+  }, [bleSupported, simEnabled, handleNotify, openNativePicker, connectAttempt]);
 
   const disconnectBle = useCallback(async () => {
     captureRef.current = false;
@@ -4296,7 +4370,7 @@ export default function Home() {
     startTimeRef.current = Date.now();
     captureRef.current   = true;
     setSessionActive(true);
-    sessionStarted({
+    if (!isSimConn()) sessionStarted({
       mode: sessionMode,
       num_bags: 1 + (MULTIBAG_ENABLED ? slotsRef.current.size : 0),
       session_id: sessionIdRef.current,
@@ -4340,6 +4414,7 @@ export default function Home() {
     volWindowEndsAt.current = null;
     volWindowIdxRef.current = -1;       // first window open increments to 0
     volWindowHitSeqRef.current = 0;
+    volStrikeRunRef.current = null;
 
     // Kick off reaction sequence immediately
     if (sessionMode === "reaction") {
@@ -4375,7 +4450,7 @@ export default function Home() {
 
   const stopSession = async (reason: "user" | "auto_timeout" | "disconnect" | "error" = "user") => {
     captureRef.current = false;
-    sessionStopped({
+    if (!isSimConn()) sessionStopped({
       duration_ms: startTimeRef.current ? Date.now() - startTimeRef.current : undefined,
       event_count: framesRef.current.length,
       reason,
@@ -4517,9 +4592,17 @@ export default function Home() {
     // so the recording survives until wifi returns. Result is "uploaded" (hit
     // Supabase), "queued" (saved offline, will auto-sync), or "lost" (couldn't
     // even write to IndexedDB — a genuine error).
+    // Simulated sessions run the whole save flow (spinner, recap, queue
+    // advance) but never touch Supabase or the offline outbox.
+    const simSave = isSimConn();
     const saveOneBag = async (
       payload: { sessionId: string } & Record<string, unknown>,
     ): Promise<"uploaded" | "queued" | "lost"> => {
+      if (simSave) {
+        await new Promise(r => setTimeout(r, 700));
+        console.log(`[sim] session ${payload.sessionId} "saved" locally — ${(payload.frames as unknown[]).length} events, not uploaded`);
+        return "uploaded";
+      }
       try {
         await uploadSession(payload as any);
         return "uploaded";
@@ -4564,7 +4647,7 @@ export default function Home() {
 
     // If we just saved while online, opportunistically drain any sessions that
     // were queued during an earlier offline stretch.
-    if (queued === 0) void flushOutbox();
+    if (queued === 0 && !simSave) void flushOutbox();
 
     {
       // Capture a recap snapshot of the primary session for the Stats card.
@@ -4623,7 +4706,7 @@ export default function Home() {
 
   // ── Discard session — wipes accumulated frames without saving ─────────────────
   const discardSession = () => {
-    sessionDiscarded({
+    if (!isSimConn()) sessionDiscarded({
       duration_ms: startTimeRef.current ? Date.now() - startTimeRef.current : undefined,
       session_id: sessionIdRef.current,
     });
@@ -4987,6 +5070,13 @@ export default function Home() {
                   animation: bleStatus === "scanning" ? "tsBlink 1s ease-in-out infinite" : "none",
                 }} />
                 <span style={{ fontSize: 13, color: statusConfig.color, fontWeight: 600, whiteSpace: "nowrap" }}>{statusConfig.label}</span>
+                {bleStatus === "connected" && connRef.current?.kind === "sim" && (
+                  <span style={{
+                    fontSize: 9, fontWeight: 800, letterSpacing: "0.08em", padding: "2px 6px",
+                    borderRadius: 6, color: "#00dcff", border: "1px solid rgba(0,220,255,0.4)",
+                    background: "rgba(0,220,255,0.08)", whiteSpace: "nowrap",
+                  }}>SIM</span>
+                )}
                 {deviceInfo && bleStatus === "connected" && (
                   <BagInfoPills
                     id={deviceInfo.id} fw={deviceInfo.fw}
@@ -5215,10 +5305,68 @@ export default function Home() {
                   status, firmware/OTA, connect/disconnect — so this is where
                   the inline mode chips used to be. */}
 
+              {/* ── Simulated bag toggle (team demo / flow testing) ──────────── */}
+              {/* Locked while a bag is connected — disconnect to switch, so a   */}
+              {/* real session can never be half-simulated.                      */}
+              {(() => {
+                const locked = bleStatus === "connected" || bleStatus === "scanning";
+                const toggle = () => {
+                  if (locked) return;
+                  const next = !simEnabled;
+                  setSimEnabled(next);
+                  writeSimEnabled(next);
+                  setBleError(null);
+                  if (!next && !bleSupported) setBleStatus("unsupported");
+                  else if (bleStatus === "unsupported" || bleStatus === "disconnected") setBleStatus("idle");
+                };
+                return (
+                  <div style={{ marginBottom: 12 }}>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={simEnabled}
+                      aria-label="Simulated bag"
+                      onClick={toggle}
+                      disabled={locked}
+                      title={locked ? "Disconnect to switch between a real and simulated bag" : undefined}
+                      style={{
+                        width: "100%", display: "flex", alignItems: "center", gap: 10,
+                        padding: "9px 11px", borderRadius: 10, textAlign: "left",
+                        background: simEnabled ? "rgba(0,220,255,0.08)" : "var(--btn-bg)",
+                        border: simEnabled ? "1px solid rgba(0,220,255,0.35)" : "1px solid var(--btn-border)",
+                        color: "var(--text)", cursor: locked ? "default" : "pointer",
+                        opacity: locked && !simEnabled ? 0.5 : 1,
+                        transition: "all 160ms ease",
+                      }}
+                    >
+                      <span style={{ flex: 1, minWidth: 0 }}>
+                        <span style={{ display: "block", fontSize: 12, fontWeight: 700 }}>Simulated bag</span>
+                        <span style={{ display: "block", fontSize: 10, color: "var(--muted)", marginTop: 2, lineHeight: 1.35 }}>
+                          {simEnabled
+                            ? "Demo mode — fake strikes, sessions are not uploaded"
+                            : "Try the full flow without a bag"}
+                        </span>
+                      </span>
+                      <span aria-hidden style={{
+                        position: "relative", width: 34, height: 20, borderRadius: 10, flexShrink: 0,
+                        background: simEnabled ? "#00dcff" : "rgba(127,127,127,0.35)",
+                        transition: "background 160ms ease",
+                      }}>
+                        <span style={{
+                          position: "absolute", top: 2, left: simEnabled ? 16 : 2,
+                          width: 16, height: 16, borderRadius: "50%", background: "#fff",
+                          boxShadow: "0 1px 3px rgba(0,0,0,0.35)", transition: "left 160ms ease",
+                        }} />
+                      </span>
+                    </button>
+                  </div>
+                );
+              })()}
+
               {bleStatus !== "connected" ? (
                 <button
                   onClick={connectBle}
-                  disabled={!bleSupported || bleStatus === "scanning"}
+                  disabled={(!bleSupported && !simEnabled) || bleStatus === "scanning"}
                   style={{
                     width: "100%", padding: "10px 0", borderRadius: 11,
                     fontWeight: 700, fontSize: 13, cursor: "pointer",
@@ -5231,6 +5379,8 @@ export default function Home() {
                 >
                   {bleStatus === "scanning"
                     ? "Scanning…"
+                    : simEnabled
+                    ? "Connect Simulated Bag"
                     : bleStatus === "disconnected"
                     ? `Retry Connection${connectAttempt > 1 ? ` (${connectAttempt})` : ""}`
                     : "Connect to Bag"}
@@ -5266,7 +5416,7 @@ export default function Home() {
                 </div>
               )}
 
-              {!bleSupported && (
+              {!bleSupported && !simEnabled && (
                 <p style={{ fontSize: 12, color: "#ff6060", margin: "10px 0 0", lineHeight: 1.5 }}>
                   Web Bluetooth is not supported in this browser. Use Chrome or Edge on desktop, or open the Trench Sports app on your phone.
                 </p>

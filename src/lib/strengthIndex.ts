@@ -358,6 +358,16 @@ export function strikeSiByEvent(strikes: readonly Strike[]): Map<string, number>
 }
 
 /**
+ * Gaps between consecutive strike onsets on the device clock. The session
+ * summary's IEI, longest pause and cadence come from these, not from frames:
+ * Model III/V batches ~8 frames per BLE packet, all received in the same
+ * wall-clock ms, so frame-to-frame gaps read as 0 and frame counts run ~8× high.
+ */
+export function strikeGapsMs(strikes: readonly Strike[]): number[] {
+  return strikes.slice(1).map((s, i) => s.tOnset - strikes[i].tOnset);
+}
+
+/**
  * Per-session distribution of strike slopes and paired peaks — the data the
  * PROVISIONAL constants above get recalibrated from. Persisted in
  * session_summaries.quality.rate_log.

@@ -65,7 +65,7 @@ import {
   type ImpactUpload,
   type AccelCapture,
 } from "../../bluetooth/impacts";
-import { SI_VERSION, countStrikeFrame, segmentStrikes, strikeRateLog, strikeSiByEvent, type StrikeRun } from "../../lib/strengthIndex";
+import { SI_VERSION, countStrikeFrame, segmentStrikes, strikeGapsMs, strikeRateLog, strikeSiByEvent, type StrikeRun } from "../../lib/strengthIndex";
 
 import { ModeRolodex } from "../../components/modeRolodex";
 import { StrengthIndexInfo } from "../../components/strengthIndexInfo";
@@ -2114,10 +2114,10 @@ async function uploadSession(opts: {
 
   // ── 4. session_summaries ───────────────────────────────────────────────────
   const durationS = (endedAtMs - startedAtMs) / 1000;
-  const cadenceHz = durationS > 0 ? frames.length / durationS : 0;
+  const cadenceHz = durationS > 0 ? strikes.length / durationS : 0;
 
-  // IEI — wall-clock gaps between consecutive events
-  const ieiVals = derived.slice(1).map(d => d.iei as number);  // first is null
+  // IEI — device-clock gaps between strike onsets (frames batch per packet; see strikeGapsMs)
+  const ieiVals = strikeGapsMs(strikes);
 
   // Angles across all events
   const angleVals = derived.map(d => d.angle).filter((a): a is number => a !== null);
@@ -2247,12 +2247,21 @@ async function uploadSession(opts: {
     const windows = Array.from(windowMap.entries())
       .sort(([a], [b]) => a - b)
       .map(([idx, wFrames]) => {
-        // Sort by sequence so intra-window slope is meaningful
-        const sorted = [...wFrames].sort((a, b) => (a.vol_hit_seq ?? 0) - (b.vol_hit_seq ?? 0));
+        // One entry per strike, not per frame: frames sharing a vol_hit_seq are
+        // one strike. Keep each strike's first frame, ordered by sequence so the
+        // intra-window slope is meaningful.
+        const firstBySeq = new Map<number, BleFrame>();
+        for (const f of wFrames) {
+          if (f.vol_hit_seq == null) continue;
+          const cur = firstBySeq.get(f.vol_hit_seq);
+          if (!cur || f.t_device_ms < cur.t_device_ms) firstBySeq.set(f.vol_hit_seq, f);
+        }
+        const sorted = [...firstBySeq.entries()].sort(([a], [b]) => a - b).map(([, f]) => f);
         // Same strike SI as the stored per-event value. No cadence component.
         const siPerHit = sorted.map(f => siByEvent.get(f.event_id) ?? 0);
-        // IEI between consecutive hits in this window (wall-clock ms)
-        const ieiWithin = sorted.slice(1).map((f, i) => f.epoch_ms - sorted[i].epoch_ms);
+        // IEI between consecutive strike onsets, on the device clock — batched
+        // frames share one wall-clock receive time.
+        const ieiWithin = sorted.slice(1).map((f, i) => Math.round(f.t_device_ms - sorted[i].t_device_ms));
 
         const avgSi  = siPerHit.length
           ? +(siPerHit.reduce((a, b) => a + b, 0) / siPerHit.length).toFixed(1)
@@ -2312,9 +2321,7 @@ async function uploadSession(opts: {
       : "stable";
 
     // Session-level SI values in chronological hit order for dashboard charting
-    const allHitSiValues = frames
-      .filter(f => f.vol_window_idx !== null)
-      .map(f => siByEvent.get(f.event_id) ?? 0);
+    const allHitSiValues = windows.flatMap(w => w.si_values);
 
     return {
       windows,
@@ -2338,7 +2345,7 @@ async function uploadSession(opts: {
     ...(coreTeamId ? { core_team_id: coreTeamId } : {}),
     athlete_id:          athleteId,
     mode,
-    num_events:          frames.length,
+    num_events:          strikes.length,   // strikes, not BLE frames — events holds one row per frame
     session_duration_ms: endedAtMs - startedAtMs,
     cadence_hz_avg:      +cadenceHz.toFixed(3),
     cadence_hz_median:   +cadenceHz.toFixed(3),
@@ -3098,6 +3105,9 @@ export default function Session() {
   const volHitsRef = useRef(0);
   const volWindowIdxRef = useRef(0);          // increments each time a new window opens
   const volWindowHitSeqRef = useRef(0);       // resets to 0 at the start of each window
+  // Strike segmentation inside the open volume window — the score counts
+  // strikes (countStrikeFrame), not frames × contact cells.
+  const volStrikeRunRef = useRef<StrikeRun>(null);
 
   // ── Accuracy mode state ───────────────────────────────────────────────────────
   const [avgAccuracy, setAvgAccuracy] = useState<number | null>(null);
@@ -3280,6 +3290,7 @@ export default function Session() {
       volWindowEndsAt.current = windowEndTime;
       volWindowIdxRef.current += 1;
       volWindowHitSeqRef.current = 0;
+    volStrikeRunRef.current = null;
 
       // Play the signal tone
       playSignal("volume");
@@ -3581,7 +3592,7 @@ export default function Session() {
         setRxAttempts(a => a + 1);
         rxSumMs.current += rt;
         setRxBestMs(prev => prev === null ? rt : Math.min(prev, rt));
-        setRxAvgMs(Math.round((rxSumMs.current + rt) / (rxAttemptsRef.current + 1)));
+        setRxAvgMs(Math.round(rxSumMs.current / (rxAttemptsRef.current + 1)));   // rt is already in the sum
         setTimeout(() => scheduleNextReaction(), 2200);
         // Fall through to still display the hit on the grid
       }
@@ -3602,13 +3613,22 @@ export default function Session() {
       if (phase === "signal" && volWindowEndsAt.current !== null) {
         const stillOpen = performance.now() <= volWindowEndsAt.current;
         if (stillOpen) {
-          const hitCount = hits.length;
-          volHitsRef.current += hitCount;
-          setVolHits(volHitsRef.current);
-          // Stamp window index and hit sequence BEFORE the frame push below
-          pendingVolWindowIdxRef.current  = volWindowIdxRef.current;
-          pendingVolHitSeqRef.current     = volWindowHitSeqRef.current + 1;
-          volWindowHitSeqRef.current     += hitCount;
+          // One strike spans several scan frames and contact cells, so count
+          // strike onsets — counting hits.length per frame scored ~30 per punch.
+          const step = countStrikeFrame(volStrikeRunRef.current, frameT, hits);
+          volStrikeRunRef.current = step.run;
+          if (step.opened) {
+            volWindowHitSeqRef.current += 1;
+            volHitsRef.current         += 1;
+            setVolHits(volHitsRef.current);
+          }
+          // Stamp window index and strike sequence BEFORE the frame push below.
+          // Every frame of a strike shares its seq; held-over contact from
+          // before the first strike (seq 0) is left unstamped.
+          if (volWindowHitSeqRef.current > 0) {
+            pendingVolWindowIdxRef.current = volWindowIdxRef.current;
+            pendingVolHitSeqRef.current    = volWindowHitSeqRef.current;
+          }
         }
       }
     }
@@ -4464,6 +4484,7 @@ export default function Session() {
     volWindowEndsAt.current = null;
     volWindowIdxRef.current = -1;       // first window open increments to 0
     volWindowHitSeqRef.current = 0;
+    volStrikeRunRef.current = null;
 
     // Kick off reaction sequence immediately
     if (sessionMode === "reaction") {
