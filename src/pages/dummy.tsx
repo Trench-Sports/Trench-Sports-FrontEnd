@@ -21,12 +21,14 @@
 // disappearing — per section 8.5 of that plan.
 // ─────────────────────────────────────────────────────────────────────────────
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import StrikeCompass from "../components/strikeCompass";
 import { ModeIcon } from "../components/modeIcon";
 import { IconBandage } from "../components/icons";
 import StrengthIndexInfo from "../components/strengthIndexInfo";
 import { DASHBOARD_CSS, DEMO_EXTRA_CSS } from "./demoDashboardStyles";
+import DashboardTour, { type TourStep } from "../components/dashboardTour";
+import GetStartedChecklist, { type ChecklistItem } from "../components/getStartedChecklist";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Tiers & entitlement model
@@ -830,10 +832,116 @@ function InjuryBadge({ injury, compact }: { injury: Injury; compact?: boolean })
 // ─────────────────────────────────────────────────────────────────────────────
 type TabKey = "recent" | "insights" | "athletes" | "export";
 
+// Demo copy of the dashboard tour. Targets are the data-tour attributes below.
+const DEMO_TOUR_STEPS: TourStep<TabKey>[] = [
+  {
+    title: "Welcome to your dashboard",
+    body: "Every session your athletes record ends up here. This quick tour shows where things live, and you can skip it anytime.",
+  },
+  {
+    title: "Your program at a glance",
+    target: "stats",
+    tab: "recent",
+    body: "Roster size, teams, who's available today and the program's average Strength Index, always at the top.",
+  },
+  {
+    title: "Four dashboard sections",
+    target: "tabs",
+    tab: "recent",
+    body: "Recent Sessions, Insights & Analysis, Individual Athletes, and Export & API. We'll walk through each one.",
+  },
+  {
+    title: "Recent Sessions",
+    target: "content",
+    tab: "recent",
+    body: "Your latest sessions, the strike heatmap from the bag and coaching insights. Click a session to open it.",
+  },
+  {
+    title: "Insights & Analysis",
+    target: "content",
+    tab: "insights",
+    body: "Program-wide leaderboards for strength, reaction time, accuracy and volume, plus who's improving most.",
+  },
+  {
+    title: "Individual Athletes",
+    target: "content",
+    tab: "athletes",
+    body: "Your full roster and teams. Filter by name and open an athlete to see their sessions and trends.",
+  },
+  {
+    title: "Export & API",
+    target: "content",
+    tab: "export",
+    body: "Download session summaries as CSV, or pull raw session data into your own tools.",
+  },
+  {
+    title: "You're all set",
+    target: "tour-button",
+    tab: "recent",
+    body: "That's the tour. Replay it anytime with the Tour button here.",
+  },
+];
+
+// The demo's onboarding checklist. ?onboarding=new starts a brand-new coach
+// (bag not connected yet); otherwise the first session is in and the tour is
+// the last step. "Mark done" stands in for the real events in this demo.
+type ChecklistId = "program" | "athletes" | "bag" | "session" | "tour";
+function initialChecklist(param: string | null): Set<ChecklistId> {
+  return param === "new"
+    ? new Set<ChecklistId>(["program", "athletes"])
+    : new Set<ChecklistId>(["program", "athletes", "bag", "session"]);
+}
+
 export default function Dummy() {
   const isDark = useIsDark();
+  // ?pitch=1 — screenshot mode for investor decks: hides the demo banner, the
+  // tier picker/overview and the footer, and locks to Tier III. ?tab= picks
+  // the opening tab (recent | insights | athletes | export).
+  const [params] = useSearchParams();
+  const pitch = params.get("pitch") === "1";
+  const tabParam = params.get("tab");
+  const initialTab: TabKey =
+    tabParam === "insights" || tabParam === "athletes" || tabParam === "export" ? tabParam : "recent";
   const [tier, setTier] = useState<TierNum>(3);
-  const [activeTab, setActiveTab] = useState<TabKey>("recent");
+  const [activeTab, setActiveTab] = useState<TabKey>(initialTab);
+
+  // ── Onboarding: get-started checklist + spotlight tour (off in pitch mode)
+  const [showTour, setShowTour] = useState(false);
+  const [doneSteps, setDoneSteps] = useState<Set<ChecklistId>>(() => initialChecklist(params.get("onboarding")));
+  const [checklistCollapsed, setChecklistCollapsed] = useState(false);
+  const [checklistDismissed, setChecklistDismissed] = useState(false);
+  const markDone = (id: ChecklistId) => setDoneSteps((prev) => new Set(prev).add(id));
+  const checklistItems: ChecklistItem[] = [
+    { id: "program", label: "Set up your program", done: doneSteps.has("program") },
+    { id: "athletes", label: "Add or import athletes", done: doneSteps.has("athletes") },
+    {
+      id: "bag",
+      label: "Connect a Trench bag",
+      done: doneSteps.has("bag"),
+      detail: (
+        <ol>
+          <li>Open the Trench app on your phone</li>
+          <li>Hold the bag's power button until the light pulses</li>
+          <li>Tap Connect to Bag and pick it from the list</li>
+        </ol>
+      ),
+      actions: [{ label: "Mark done", primary: true, onClick: () => markDone("bag") }],
+    },
+    {
+      id: "session",
+      label: "Record your first session",
+      done: doneSteps.has("session"),
+      detail: <p>Pick an athlete in the app and tap Start. Strikes, speed and accuracy show up here automatically.</p>,
+      actions: [{ label: "Mark done", primary: true, onClick: () => markDone("session") }],
+    },
+    {
+      id: "tour",
+      label: "Take the dashboard tour",
+      done: doneSteps.has("tour"),
+      detail: <p>Your first session is in. Take a minute to see where everything lives.</p>,
+      actions: [{ label: "Start the tour", primary: true, onClick: () => setShowTour(true) }],
+    },
+  ];
 
   const can = (f: Feature) => tier >= FEATURE_MIN_TIER[f];
   const modeUnlocked = (m: ModeKey) => tier >= MODE_BY_KEY[m].minTier;
@@ -856,6 +964,7 @@ export default function Dummy() {
       <style>{DASHBOARD_CSS}</style>
       <style>{DEMO_EXTRA_CSS}</style>
 
+      {!pitch && (<>
       {/* ── Public-demo banner ─────────────────────────────────────────────── */}
       <div className="dm-banner">
         <span className="dm-bannerDot" aria-hidden="true" />
@@ -950,18 +1059,36 @@ export default function Dummy() {
           </div>
         </div>
       </Card>
+      </>)}
 
       {/* ── Title + tabs ───────────────────────────────────────────────────── */}
       <div className="ts-dashTop">
         <div className="ts-dashHead">
           <h1 className="ts-dashTitle">{PROGRAM.name}</h1>
-          <div className="ts-tabsRow" role="tablist" aria-label="Dashboard sections">
-            <div className="ts-tabs">
+          <div className="ts-tabsRow">
+            <div className="ts-tabs" role="tablist" aria-label="Dashboard sections" data-tour="tabs">
               {tabBtn("recent", "Recent Sessions")}
               {tabBtn("insights", "Insights & Analysis")}
               {tabBtn("athletes", "Individual Athletes")}
               {tabBtn("export", "Export & API")}
             </div>
+            {!pitch && (
+              <div className="ts-tabs ts-dashActions">
+                <button
+                  type="button"
+                  className="ts-tabBtn"
+                  data-tour="tour-button"
+                  onClick={() => setShowTour(true)}
+                  title="Take a quick tour of the dashboard"
+                >
+                  <svg width="13" height="13" viewBox="0 0 14 14" fill="none" aria-hidden="true" style={{ marginRight: 6, flexShrink: 0 }}>
+                    <circle cx="7" cy="7" r="6" stroke="currentColor" strokeWidth="1.6"/>
+                    <path d="M5.3 5.4a1.8 1.8 0 1 1 2.4 1.7c-.5.2-.7.6-.7 1.1M7 10.3v.1" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round"/>
+                  </svg>
+                  Tour
+                </button>
+              </div>
+            )}
           </div>
           <p className="ts-dashSub">
             {PROGRAM.coach} · {PROGRAM.season} · Realtime training metrics + AI-ready analysis.
@@ -970,7 +1097,7 @@ export default function Dummy() {
       </div>
 
       {/* ── Program stat strip ─────────────────────────────────────────────── */}
-      <div className="dm-statStrip">
+      <div className="dm-statStrip" data-tour="stats">
         <StatTile label="Athletes" value={String(ROSTER.length)} sub={`of ${tierMeta.limits.athletes} allowed`} />
         <StatTile
           label="Teams"
@@ -990,7 +1117,7 @@ export default function Dummy() {
       </div>
 
       {/* ── Tab content ────────────────────────────────────────────────────── */}
-      <div key={`${activeTab}-${tier}`} className="ts-tabContent">
+      <div key={`${activeTab}-${tier}`} className="ts-tabContent" data-tour="content">
         {activeTab === "recent" && <RecentTab isDark={isDark} tier={tier} can={can} />}
         {activeTab === "insights" && <InsightsTab isDark={isDark} tier={tier} can={can} modeUnlocked={modeUnlocked} />}
         {activeTab === "athletes" && <AthletesTab isDark={isDark} tier={tier} can={can} />}
@@ -998,10 +1125,36 @@ export default function Dummy() {
       </div>
 
       {/* ── Footer note ────────────────────────────────────────────────────── */}
-      <p style={{ marginTop: 28, fontSize: 12, opacity: 0.4, textAlign: "center", lineHeight: 1.6 }}>
+      {!pitch && <p style={{ marginTop: 28, fontSize: 12, opacity: 0.4, textAlign: "center", lineHeight: 1.6 }}>
         Sample data only · No athletes, sessions or devices shown here are real ·{" "}
         <Link to="/contact" style={{ color: "inherit" }}>Request a live demo</Link>
-      </p>
+      </p>}
+
+      {/* ── Onboarding: checklist dock + spotlight tour ───────────────────── */}
+      {!pitch && (
+        <>
+          <GetStartedChecklist
+            items={checklistItems}
+            collapsed={checklistCollapsed}
+            onCollapsedChange={setChecklistCollapsed}
+            onDismiss={() => setChecklistDismissed(true)}
+            hidden={checklistDismissed || showTour}
+            timeLeft="About 10 minutes left"
+          />
+          <DashboardTour<TabKey>
+            open={showTour}
+            onClose={() => setShowTour(false)}
+            onFinish={() => {
+              markDone("tour");
+              setChecklistCollapsed(false);
+            }}
+            setActiveTab={setActiveTab}
+            userId={null}
+            steps={DEMO_TOUR_STEPS}
+            storageKey="ts-demoTour-v1"
+          />
+        </>
+      )}
     </div>
   );
 }
