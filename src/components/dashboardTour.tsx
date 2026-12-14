@@ -11,20 +11,20 @@
 import React, { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import type { TabKey } from "../hooks/useCoachDashboard";
+import "./onboarding.css";
 
-const ACCENT = "#b400ff";
 const SEEN_KEY_PREFIX = "ts-dashTour-v1";
 
-type TourStep = {
+export type TourStep<T extends string = TabKey> = {
   title: string;
   body: React.ReactNode;
   /** data-tour id to spotlight; omitted for centered intro/outro steps. */
   target?: string;
   /** Tab to switch to before spotlighting. */
-  tab?: TabKey;
+  tab?: T;
 };
 
-const STEPS: TourStep[] = [
+export const DASHBOARD_TOUR_STEPS: TourStep[] = [
   {
     title: "Welcome to your dashboard",
     body: (
@@ -117,21 +117,21 @@ const STEPS: TourStep[] = [
   },
 ];
 
-function seenKey(userId: string | null | undefined) {
-  return `${SEEN_KEY_PREFIX}:${userId ?? "anon"}`;
+function seenKey(userId: string | null | undefined, prefix = SEEN_KEY_PREFIX) {
+  return `${prefix}:${userId ?? "anon"}`;
 }
 
-export function hasSeenDashboardTour(userId: string | null | undefined): boolean {
+export function hasSeenDashboardTour(userId: string | null | undefined, prefix?: string): boolean {
   try {
-    return localStorage.getItem(seenKey(userId)) === "1";
+    return localStorage.getItem(seenKey(userId, prefix)) === "1";
   } catch {
     return true; // storage blocked — don't nag on every visit
   }
 }
 
-function markDashboardTourSeen(userId: string | null | undefined) {
+function markDashboardTourSeen(userId: string | null | undefined, prefix?: string) {
   try {
-    localStorage.setItem(seenKey(userId), "1");
+    localStorage.setItem(seenKey(userId, prefix), "1");
   } catch {
     /* storage unavailable — nothing here is load-bearing */
   }
@@ -140,7 +140,8 @@ function markDashboardTourSeen(userId: string | null | undefined) {
 type Rect = { top: number; left: number; width: number; height: number };
 
 const SPOT_PAD = 8;
-const CARD_W = 380;
+const CARD_W = 360;
+const CARD_H_GUESS = 250;
 
 function measure(target: string | undefined): Rect | null {
   if (!target) return null;
@@ -160,42 +161,58 @@ function measure(target: string | undefined): Rect | null {
   };
 }
 
-// Place the card below the spotlight, else above, else pinned to the bottom.
-function cardPosition(rect: Rect | null): React.CSSProperties {
-  if (!rect) {
-    return { top: "50%", left: "50%", transform: "translate(-50%, -50%)" };
-  }
+// Small targets: the card sits below the spotlight, else above. Big targets
+// (a whole tab's content) leave no room outside, so the card sits inside the
+// spotlight's top-right corner, as in the design.
+function cardPosition(rect: Rect): React.CSSProperties {
   const vw = window.innerWidth;
   const vh = window.innerHeight;
   const width = Math.min(CARD_W, vw - 32);
-  const left = Math.min(Math.max(rect.left, 16), vw - width - 16);
+  const clampLeft = (x: number) => Math.min(Math.max(x, 16), vw - width - 16);
+  if (rect.height > vh * 0.45) {
+    return { top: Math.max(rect.top + 16, 16), left: clampLeft(rect.left + rect.width - width - 16) };
+  }
+  // Right-hand targets (the action buttons) get a right-aligned card.
+  const alignRight = rect.left + rect.width / 2 > vw / 2;
+  const left = clampLeft(alignRight ? rect.left + rect.width - width : rect.left);
   const roomBelow = vh - (rect.top + rect.height);
-  if (roomBelow >= 240) return { top: rect.top + rect.height + 12, left };
-  if (rect.top >= 240) return { bottom: vh - rect.top + 12, left };
+  if (roomBelow >= CARD_H_GUESS) return { top: rect.top + rect.height + 14, left };
+  if (rect.top >= CARD_H_GUESS) return { bottom: vh - rect.top + 14, left };
   return { bottom: 24, left: "50%", transform: "translateX(-50%)" };
 }
 
-export interface DashboardTourProps {
+export interface DashboardTourProps<T extends string = TabKey> {
   open: boolean;
   onClose: () => void;
-  setActiveTab: (tab: TabKey) => void;
+  setActiveTab: (tab: NoInfer<T>) => void;
   userId: string | null | undefined;
+  /** Defaults to the coach dashboard's steps. */
+  steps?: TourStep<T>[];
+  /** localStorage key prefix for "seen"; pass one per page that has a tour. */
+  storageKey?: string;
+  /** Called when the tour ends, finished or skipped (after onClose). */
+  onFinish?: () => void;
 }
 
-export function DashboardTour({ open, onClose, setActiveTab, userId }: DashboardTourProps) {
+export function DashboardTour<T extends string = TabKey>({
+  open, onClose, setActiveTab, userId, steps, storageKey, onFinish,
+}: DashboardTourProps<T>) {
+  const STEPS = (steps ?? DASHBOARD_TOUR_STEPS) as TourStep<T>[];
   const [step, setStep] = useState(0);
   const [rect, setRect] = useState<Rect | null>(null);
   const current = STEPS[step];
   const isLast = step === STEPS.length - 1;
+  const next = STEPS[step + 1];
 
   useEffect(() => {
     if (open) setStep(0);
   }, [open]);
 
   const finish = useCallback(() => {
-    markDashboardTourSeen(userId);
+    markDashboardTourSeen(userId, storageKey);
     onClose();
-  }, [userId, onClose]);
+    onFinish?.();
+  }, [userId, storageKey, onClose, onFinish]);
 
   // Switch tab, scroll the target into view, then measure it. The tab content
   // remounts on switch, so measure on the next frame (and again after the
@@ -210,14 +227,23 @@ export function DashboardTour({ open, onClose, setActiveTab, userId }: Dashboard
       const el = current.target
         ? document.querySelector<HTMLElement>(`[data-tour="${current.target}"]`)
         : null;
-      el?.scrollIntoView({ block: "start", behavior: "smooth" });
+      if (el) {
+        // Small targets go to the middle of the screen; tall ones (a whole
+        // tab) to the top, with room left for a sticky app header.
+        const tall = el.getBoundingClientRect().height > window.innerHeight * 0.45;
+        el.style.scrollMarginTop = tall ? "96px" : "";
+        el.scrollIntoView({ block: tall ? "start" : "center", behavior: "smooth" });
+      }
       setRect(measure(current.target));
     });
+    // Smooth scrolls can run long; measure again once they've surely ended.
     const settle = window.setTimeout(() => !cancelled && setRect(measure(current.target)), 450);
+    const settleLate = window.setTimeout(() => !cancelled && setRect(measure(current.target)), 1000);
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf);
       window.clearTimeout(settle);
+      window.clearTimeout(settleLate);
     };
   }, [open, step, current.tab, current.target, setActiveTab]);
 
@@ -226,9 +252,11 @@ export function DashboardTour({ open, onClose, setActiveTab, userId }: Dashboard
     const remeasure = () => setRect(measure(current.target));
     window.addEventListener("resize", remeasure);
     window.addEventListener("scroll", remeasure, true);
+    window.addEventListener("scrollend", remeasure, true);
     return () => {
       window.removeEventListener("resize", remeasure);
       window.removeEventListener("scroll", remeasure, true);
+      window.removeEventListener("scrollend", remeasure, true);
     };
   }, [open, current.target]);
 
@@ -241,9 +269,26 @@ export function DashboardTour({ open, onClose, setActiveTab, userId }: Dashboard
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, finish]);
+  }, [open, finish, STEPS.length]);
 
   if (!open) return null;
+
+  // A target-less step is the centred welcome card (or a centred note).
+  const isWelcome = !current.target && step === 0;
+  // "Next: Insights and Analysis" when the next step changes tab.
+  const nextLabel = isLast
+    ? "Finish"
+    : next && next.tab && next.tab !== current.tab && next.target === "content"
+      ? `Next: ${next.title}`
+      : "Next";
+
+  const dots = (
+    <div className="tsob-dots" aria-hidden="true">
+      {STEPS.map((_, i) => (
+        <span key={i} className={`tsob-dot${i === step ? " isCurrent" : i < step ? " isDone" : ""}`} />
+      ))}
+    </div>
+  );
 
   return createPortal(
     <div
@@ -252,95 +297,66 @@ export function DashboardTour({ open, onClose, setActiveTab, userId }: Dashboard
       aria-labelledby="ts-tour-title"
       style={{ position: "fixed", inset: 0, zIndex: 1000 }}
     >
-      <style>{`
-        @keyframes tsTourIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:translateY(0)}}
-        .ts-tourCard{animation:tsTourIn .22s ease-out}
-        .ts-tourSpot{transition:top .25s ease,left .25s ease,width .25s ease,height .25s ease}
-        @media (prefers-reduced-motion: reduce){.ts-tourCard{animation:none}.ts-tourSpot{transition:none}}
-      `}</style>
-
       {/* Backdrop: a spotlight hole when there's a target, a plain dim otherwise.
           Clicks are swallowed so the dashboard can't be used mid-tour. */}
       {rect ? (
-        <div
-          className="ts-tourSpot"
-          aria-hidden="true"
-          style={{
-            position: "fixed",
-            top: rect.top, left: rect.left, width: rect.width, height: rect.height,
-            borderRadius: 14,
-            boxShadow: `0 0 0 2px ${ACCENT}, 0 0 24px 4px rgba(180,0,255,0.35), 0 0 0 9999px rgba(7,7,10,0.62)`,
-            pointerEvents: "none",
-          }}
-        />
+        <div className="tsob-spot" aria-hidden="true" style={{ top: rect.top, left: rect.left, width: rect.width, height: rect.height }} />
       ) : (
-        <div aria-hidden="true" style={{ position: "fixed", inset: 0, background: "rgba(7,7,10,0.62)", backdropFilter: "blur(3px)" }} />
+        <div aria-hidden="true" style={{ position: "fixed", inset: 0, background: "var(--tsob-dim)", backdropFilter: "blur(2px)" }} />
       )}
       <div style={{ position: "fixed", inset: 0 }} />
 
-      <div
-        key={step}
-        className="ts-tourCard"
-        style={{
-          position: "fixed",
-          ...cardPosition(rect),
-          width: `min(${CARD_W}px, calc(100vw - 32px))`,
-          boxSizing: "border-box",
-          background: "linear-gradient(var(--panel), var(--panel)), var(--bg)",
-          border: "1px solid var(--panel-border)",
-          borderRadius: 16,
-          boxShadow: "0 24px 60px -12px rgba(0,0,0,0.55), 0 0 0 1px rgba(180,0,255,0.14)",
-          padding: 18,
-          color: "var(--text)",
-        }}
-      >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginBottom: 8 }}>
-          <div style={{ fontSize: 11, fontWeight: 800, letterSpacing: "0.08em", textTransform: "uppercase", color: ACCENT }}>
-            Dashboard tour · {step + 1} of {STEPS.length}
-          </div>
-          <button
-            type="button"
-            onClick={finish}
-            aria-label="Close tour"
-            style={{ background: "none", border: "none", cursor: "pointer", color: "var(--muted)", fontSize: 16, lineHeight: 1, padding: 4 }}
-          >✕</button>
-        </div>
-
-        <h2 id="ts-tour-title" style={{ margin: "0 0 6px", fontSize: 17, fontWeight: 900, letterSpacing: "0.01em" }}>
-          {current.title}
-        </h2>
-        <div style={{ fontSize: 13.5, lineHeight: 1.6, opacity: 0.92 }}>{current.body}</div>
-
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, marginTop: 16 }}>
-          <div style={{ display: "flex", gap: 5 }} aria-hidden="true">
-            {STEPS.map((_, i) => (
-              <span
-                key={i}
-                style={{
-                  width: i === step ? 16 : 6, height: 6, borderRadius: 3,
-                  background: i === step ? ACCENT : "var(--panel-border)",
-                  transition: "width .2s ease, background .2s ease",
-                }}
-              />
-            ))}
-          </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            {step === 0 ? (
-              <button type="button" className="ts-btn ts-btnGhost" onClick={finish}>Skip</button>
-            ) : (
-              <button type="button" className="ts-btn ts-btnGhost" onClick={() => setStep(step - 1)}>Back</button>
-            )}
-            <button
-              type="button"
-              className="ts-btn ts-btnPrimary"
-              autoFocus
-              onClick={() => (isLast ? finish() : setStep(step + 1))}
-            >
-              {isLast ? "Done" : step === 0 ? "Start tour" : "Next"}
+      {isWelcome ? (
+        <div
+          key={step}
+          className="tsob-tourCard tsob-welcome"
+          style={{ top: "50%", left: "50%", transform: "translate(-50%, -50%)" }}
+        >
+          <span className="tsob-welcomeIcon" aria-hidden="true">
+            <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="4" width="18" height="14" rx="3" />
+              <path d="M7 14l3-4 3 3 4-5" />
+              <path d="M8 21h8" />
+            </svg>
+          </span>
+          <span className="tsob-kicker">Step 1 of {STEPS.length} · under a minute</span>
+          <h2 id="ts-tour-title">{current.title}</h2>
+          <div className="tsob-tourBody">{current.body}</div>
+          <div style={{ display: "flex", gap: 10, paddingTop: 6 }}>
+            <button type="button" className="tsob-btn" onClick={finish}>Maybe later</button>
+            <button type="button" className="tsob-btn tsob-btnPrimary" autoFocus onClick={() => setStep(1)}>
+              Start the tour
             </button>
           </div>
         </div>
-      </div>
+      ) : (
+        <div
+          key={step}
+          className="tsob-tourCard"
+          style={rect ? cardPosition(rect) : { top: "50%", left: "50%", transform: "translate(-50%, -50%)" }}
+        >
+          <div className="tsob-tourHead">
+            <span className="tsob-kicker">Step {step + 1} of {STEPS.length}</span>
+            {!isLast && <button type="button" className="tsob-btnText" onClick={finish}>Skip tour</button>}
+          </div>
+          <h2 id="ts-tour-title">{current.title}</h2>
+          <div className="tsob-tourBody">{current.body}</div>
+          {dots}
+          <div className="tsob-tourFoot">
+            {step > 0 && (
+              <button type="button" className="tsob-btn" onClick={() => setStep(step - 1)}>Back</button>
+            )}
+            <button
+              type="button"
+              className="tsob-btn tsob-btnPrimary"
+              autoFocus
+              onClick={() => (isLast ? finish() : setStep(step + 1))}
+            >
+              {nextLabel}
+            </button>
+          </div>
+        </div>
+      )}
     </div>,
     document.body,
   );

@@ -1,0 +1,227 @@
+/* src/components/onboarding.css
+ *
+ * Shared styles for the first-run onboarding pieces: the get-started checklist
+ * (getStartedChecklist.tsx) and the spotlight dashboard tour (dashboardTour.tsx).
+ * Colours come from the app's theme variables so both work in light and dark.
+ */
+
+:root {
+  --tsob-accent: #b400ff;
+  --tsob-accent-text: #c86bff;
+  --tsob-accent-ring: #c86bff;
+  --tsob-surface: #1b1b24;
+  --tsob-surface-2: #15151c;
+  --tsob-border: rgba(200, 107, 255, 0.45);
+  --tsob-dim: rgba(4, 4, 8, 0.72);
+  --tsob-track: rgba(255, 255, 255, 0.14);
+}
+:root[data-theme="light"] {
+  --tsob-accent-text: #7a00b0;
+  --tsob-accent-ring: #9b1fe0;
+  --tsob-surface: #ffffff;
+  --tsob-surface-2: #f4f1fa;
+  --tsob-border: rgba(155, 31, 224, 0.35);
+  --tsob-dim: rgba(20, 20, 40, 0.55);
+  --tsob-track: rgba(20, 20, 40, 0.12);
+}
+
+/* ── Buttons ─────────────────────────────────────────────────────────────── */
+.tsob-btn {
+  appearance: none;
+  min-height: 40px;
+  padding: 0 16px;
+  border-radius: 10px;
+  border: 1px solid var(--btn-border);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-decoration: none;
+  transition: background 0.15s ease, transform 0.15s ease;
+}
+.tsob-btn:hover { background: var(--btn-bg); }
+.tsob-btn:focus-visible { outline: 2px solid var(--tsob-accent-ring); outline-offset: 2px; }
+.tsob-btnPrimary { border-color: transparent; background: var(--tsob-accent); color: #fff; }
+.tsob-btnPrimary:hover { background: #9a00db; }
+.tsob-btnText {
+  appearance: none;
+  border: 0;
+  background: none;
+  padding: 6px 0;
+  font: inherit;
+  font-size: 13px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.tsob-btnText:hover { color: var(--text); }
+.tsob-btnText:focus-visible { outline: 2px solid var(--tsob-accent-ring); outline-offset: 2px; border-radius: 4px; }
+
+.tsob-kicker {
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--tsob-accent-text);
+}
+
+/* ── Tour ────────────────────────────────────────────────────────────────── */
+@keyframes tsobIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+.tsob-tourCard {
+  position: fixed;
+  box-sizing: border-box;
+  width: min(360px, calc(100vw - 32px));
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--tsob-surface);
+  border: 1px solid var(--tsob-border);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  animation: tsobIn 0.22s ease-out;
+}
+.tsob-tourCard h2 { margin: 0; font-size: 20px; font-weight: 800; line-height: 1.2; }
+.tsob-tourBody { margin: 0; font-size: 14px; line-height: 1.55; color: var(--text); opacity: 0.88; }
+.tsob-tourHead { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.tsob-tourFoot { display: flex; justify-content: flex-end; gap: 8px; padding-top: 2px; }
+.tsob-dots { display: flex; gap: 6px; }
+.tsob-dot { height: 4px; width: 14px; border-radius: 2px; background: var(--tsob-track); transition: width 0.2s ease, background 0.2s ease; }
+.tsob-dot.isDone { background: var(--tsob-accent-ring); }
+.tsob-dot.isCurrent { width: 24px; background: var(--text); }
+.tsob-spot {
+  position: fixed;
+  border-radius: 14px;
+  box-shadow: 0 0 0 3px var(--tsob-accent-ring), 0 0 0 9999px var(--tsob-dim);
+  pointer-events: none;
+}
+.tsob-welcome {
+  width: min(440px, calc(100vw - 32px));
+  padding: 28px;
+  text-align: center;
+  align-items: center;
+  gap: 14px;
+}
+.tsob-welcome h2 { font-size: 24px; }
+.tsob-welcomeIcon {
+  width: 56px;
+  height: 56px;
+  border-radius: 16px;
+  background: rgba(180, 0, 255, 0.18);
+  display: grid;
+  place-items: center;
+  color: var(--tsob-accent-text);
+}
+
+/* ── Get-started checklist ───────────────────────────────────────────────── */
+.tsob-dock {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 900;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 10px;
+  max-width: calc(100vw - 40px);
+}
+.tsob-panel {
+  box-sizing: border-box;
+  width: 340px;
+  max-width: 100%;
+  max-height: calc(100vh - 120px);
+  overflow-y: auto;
+  padding: 20px;
+  border-radius: 16px;
+  background: var(--tsob-surface-2);
+  border: 1px solid var(--panel-border);
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.4);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  animation: tsobIn 0.2s ease-out;
+}
+.tsob-panelHead { display: flex; align-items: center; gap: 14px; }
+.tsob-panelTitle { font-size: 18px; font-weight: 800; }
+.tsob-panelSub { color: var(--muted); font-size: 14px; }
+.tsob-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.tsob-item { display: flex; align-items: center; gap: 12px; padding: 9px 12px; font-size: 14px; }
+.tsob-item.isDone { color: var(--muted); }
+.tsob-item.isDone .tsob-itemLabel { text-decoration: line-through; }
+.tsob-item.isActive {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 12px;
+  background: rgba(180, 0, 255, 0.12);
+  border: 1px solid var(--tsob-border);
+}
+.tsob-itemRow { display: flex; align-items: center; gap: 12px; }
+.tsob-item.isActive .tsob-itemLabel { font-weight: 700; }
+.tsob-mark {
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  border: 2px solid var(--tsob-track);
+  color: var(--muted);
+}
+.tsob-item.isDone .tsob-mark { border: 0; background: var(--tsob-accent); color: #fff; }
+.tsob-item.isActive .tsob-mark { border-color: var(--tsob-accent-ring); color: var(--tsob-accent-text); }
+.tsob-itemDetail { padding-left: 36px; font-size: 14px; line-height: 1.45; color: var(--text); opacity: 0.85; }
+.tsob-itemDetail ul, .tsob-itemDetail ol { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.tsob-itemDetail p { margin: 0; }
+.tsob-itemActions { padding-left: 36px; display: flex; flex-wrap: wrap; gap: 8px; }
+.tsob-note {
+  margin: 0;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--panel);
+  font-size: 14px;
+  line-height: 1.45;
+}
+.tsob-pill {
+  appearance: none;
+  height: 44px;
+  padding: 0 16px 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--tsob-border);
+  background: var(--tsob-surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.35);
+}
+.tsob-pill:focus-visible { outline: 2px solid var(--tsob-accent-ring); outline-offset: 2px; }
+
+.tsob-srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tsob-tourCard, .tsob-panel { animation: none; }
+  .tsob-dot { transition: none; }
+}
