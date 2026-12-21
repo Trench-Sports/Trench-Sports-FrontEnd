@@ -17,9 +17,9 @@
       "notes": "BLE Link \u00b7 identity LED (cmd:led)"
     },
     "V": {
-      "version": "1.4.3",
+      "version": "1.4.6",
       "file": "firmware/model_V/trench_scan.bin",
-      "notes": "native-C \u00b7 Rev C board \u00b7 ADXL372 impact accel, ODR 400 Hz / BW 200 Hz, HPF on \u00b7 NDJSON notify framing \u00b7 OTA auth gate (HMAC-SHA256 challenge-response). 1.4.3-c fixes idle accelerometer sampling: scan_task's disconnected branch slept through a single 20 ms vTaskDelay, so the accelerometer ran at 50 Hz against a 400 Hz ODR and a 5-15 ms strike fell between samples \u2014 measured on TS-A090 2026-09-21 as ZERO impacts from repeated real strikes. Now 448 Hz counted, and 16 of 16 strikes detected with peaks scaling 5.12-14.86 g. Carries the 1.4.2-c monotonic \"seq\" on impact records (read gaps with impact_seq_gaps() in supabase/accel_events_seq.sql) and adds accel_hz= to the 1 Hz status line. 1.4.2-c never shipped past the bench. app ELF SHA256 ee5810c3a9379987\u2026, idf v5.2.1."
+      "notes": "native-C \u00b7 Rev C board \u00b7 ADXL372 impact accel. 1.4.6-c lowers the impact trigger 5 g -> 3 g (release 3 g -> 1.8 g), set from in-bag strikes on TS-A058 2026-10-03: at 5 g a bag caught 3 of 13 and 2 of 23 pad contacts, so 1.4.4-c bags in the field upload sessions with zero impacts. {\"cmd\":\"imu\"} now replies with {\"type\":\"imu_cfg\"} and hello adds mg_per_lsb / odr_hz / bw_hz. Includes 1.4.5-c power management (400 Hz esp_timer pacing, DFS, low-cell deep sleep below 3.30 V) and 1.4.4-c battery level. app bin SHA256 f3300fcb4635af4a\u2026, ELF f25114c34386453d\u2026, idf v5.2.1."
     }
   }
 }
