@@ -34,6 +34,8 @@ CREATE TABLE public.profiles (
   city text,
   state text,
   date_of_birth date,
+  -- Source: profiles_age_attestation.sql. Set by the signup/onboarding 18+ checkbox.
+  age_confirmed_at timestamp with time zone,
   CONSTRAINT profiles_pkey PRIMARY KEY (user_id),
   CONSTRAINT profiles_user_id_fkey FOREIGN KEY (user_id) REFERENCES auth.users(id),
   CONSTRAINT profiles_program_id_fkey FOREIGN KEY (program_id) REFERENCES public.programs(id)
@@ -69,6 +71,10 @@ CREATE TABLE public.athletes (
   sport text,
   position text,
   ams_user_id integer,
+  -- Source: athletes_under13_anonymize.sql (legacy "Athlete N" rows only).
+  -- Since athletes_block_under13.sql, a trigger rejects any write that sets
+  -- this true or a DOB < 13y — under-13 athletes are not allowed.
+  under_13 boolean NOT NULL DEFAULT false,
   CONSTRAINT athletes_pkey PRIMARY KEY (id),
   CONSTRAINT athletes_program_id_fkey FOREIGN KEY (program_id) REFERENCES public.programs(id),
   CONSTRAINT athletes_core_team_id_fkey FOREIGN KEY (core_team_id) REFERENCES public.teams(id),

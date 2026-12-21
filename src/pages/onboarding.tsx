@@ -5,7 +5,7 @@ import { supabase } from "../supabaseClient";
 import { TsLoader } from "../components/brandLoaders";
 import { onboardingStepCompleted, inviteRedeemed, inviteRejected } from "../lib/telemetryEvents";
 import { readInvite, clearInvite, tokenPrefix, type StashedInvite } from "../lib/inviteToken";
-import { ageFromDob, isAdultDob, maxAdultDob, UNDERAGE_MESSAGE } from "../lib/age";
+import { ageFromDob, AGE_CONFIRM_LABEL, isAdultDob, maxAdultDob, UNDERAGE_MESSAGE } from "../lib/age";
 
 type Role = "coach" | "admin";
 type Step = 0 | 1;
@@ -52,6 +52,7 @@ const REQUIRED_BACKGROUND_FIELDS = [
   "city",
   "state",
   "date_of_birth",
+  "age_confirmed_at",
 ] as const;
 
 function isProfileBackgroundComplete(p: any) {
@@ -111,6 +112,9 @@ export default function Onboarding() {
   const [position, setPosition] = useState("");
   const [city, setCity] = useState("");
   const [stateVal, setStateVal] = useState("");
+  // ISO timestamp of the 18+ checkbox; "" until confirmed. Kept from an
+  // earlier confirmation (signup) so the user isn't asked twice.
+  const [ageConfirmedAt, setAgeConfirmedAt] = useState("");
   const [dob, setDob] = useState(""); // yyyy-mm-dd
 
   // Training / Access (Step 2)
@@ -140,9 +144,10 @@ export default function Onboarding() {
       position.trim() &&
       city.trim() &&
       stateVal.trim() &&
-      isAdultDob(dob)
+      isAdultDob(dob) &&
+      ageConfirmedAt
     );
-  }, [position, city, stateVal, dob]);
+  }, [position, city, stateVal, dob, ageConfirmedAt]);
 
   const coachTrainingOk = useMemo(() => {
     return programHit?.id && coreTeamId;
@@ -179,7 +184,7 @@ export default function Onboarding() {
 
         const { data: profile, error: profErr } = await supabase
           .from("profiles")
-          .select("user_id, role, program_id, first_name, last_name, position, city, state, date_of_birth")
+          .select("user_id, role, program_id, first_name, last_name, position, city, state, date_of_birth, age_confirmed_at")
           .eq("user_id", user.id)
           .maybeSingle();
 
@@ -192,6 +197,7 @@ export default function Onboarding() {
           if (profile.city) setCity(profile.city);
           if (profile.state) setStateVal(profile.state);
           if (profile.date_of_birth) setDob(profile.date_of_birth);
+          if (profile.age_confirmed_at) setAgeConfirmedAt(profile.age_confirmed_at);
         }
 
         // If background already complete, start on step 2; else step 1.
@@ -276,6 +282,7 @@ export default function Onboarding() {
             city: city.trim(),
             state: stateVal.trim(),
             date_of_birth: dob,
+            age_confirmed_at: ageConfirmedAt || null,
             email: user.email ?? null,
             role,
           },
@@ -427,6 +434,7 @@ export default function Onboarding() {
             city: city.trim(),
             state: stateVal.trim(),
             date_of_birth: dob,
+            age_confirmed_at: ageConfirmedAt || null,
             email: user.email ?? null,
           },
           { onConflict: "user_id" }
@@ -489,6 +497,7 @@ export default function Onboarding() {
             city: city.trim(),
             state: stateVal.trim(),
             date_of_birth: dob,
+            age_confirmed_at: ageConfirmedAt || null,
             email: user.email ?? null,
           },
           { onConflict: "user_id" }
@@ -548,6 +557,7 @@ export default function Onboarding() {
             city: city.trim(),
             state: stateVal.trim(),
             date_of_birth: dob,
+            age_confirmed_at: ageConfirmedAt || null,
             email: user.email ?? null,
           },
           { onConflict: "user_id" }
@@ -665,6 +675,15 @@ export default function Onboarding() {
               {dob && ageFromDob(dob) !== null && !isAdultDob(dob) ? (
                 <div className="ts-hintBad">{UNDERAGE_MESSAGE}</div>
               ) : null}
+            </label>
+
+            <label className="ts-checkRow">
+              <input
+                type="checkbox"
+                checked={!!ageConfirmedAt}
+                onChange={(e) => setAgeConfirmedAt(e.target.checked ? new Date().toISOString() : "")}
+              />
+              <span>{AGE_CONFIRM_LABEL}</span>
             </label>
 
             {error ? <div className="ts-error">{error}</div> : null}

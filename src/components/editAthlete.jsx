@@ -27,6 +27,7 @@
 import React, { useEffect, useState } from "react";
 import Modal from "./modal";
 import { supabase } from "../supabaseClient";
+import { isAnonymizedAthlete, ATHLETE_AGE_CONFIRM_LABEL, UNDER13_BLOCKED_MESSAGE } from "../lib/age";
 
 // ─── Shared field styles (mirrors createAthlete) ─────────────────────────────
 
@@ -229,6 +230,7 @@ export default function EditAthleteModal({ open, athlete, onClose, onSaved, onDe
   const [form, setForm] = useState({
     firstName: "",
     lastName: "",
+    ageConfirmed: false,
     height: "",
     weight: "",
     email: "",
@@ -248,8 +250,10 @@ export default function EditAthleteModal({ open, athlete, onClose, onSaved, onDe
   useEffect(() => {
     if (open && athlete) {
       setForm({
-        firstName: athlete.first_name ?? "",
-        lastName:  athlete.last_name  ?? "",
+        // Legacy "Athlete N" placeholders aren't real names — start blank.
+        firstName: isAnonymizedAthlete(athlete) ? "" : (athlete.first_name ?? ""),
+        lastName:  isAnonymizedAthlete(athlete) ? "" : (athlete.last_name  ?? ""),
+        ageConfirmed: false,
         height:    athlete.height     ?? "",
         weight:    athlete.weight     ?? "",
         email:     athlete.email      ?? "",
@@ -272,8 +276,14 @@ export default function EditAthleteModal({ open, athlete, onClose, onSaved, onDe
   async function handleSubmit() {
     setError("");
 
+    // Legacy under-13 "Athlete N" rows can only be saved once they're
+    // identified as a 13+ athlete; otherwise the coach should delete them.
+    const legacyUnder13 = isAnonymizedAthlete(athlete);
     if (!form.firstName.trim()) return setError("First name is required.");
     if (!form.lastName.trim())  return setError("Last name is required.");
+    if (legacyUnder13 && !form.ageConfirmed) {
+      return setError(`Please confirm the athlete's age, or delete this athlete. ${UNDER13_BLOCKED_MESSAGE}`);
+    }
     if (!form.height.trim())    return setError("Height is required — enter as feet and inches, e.g. 5'11\".");
     if (!form.weight.trim())    return setError("Weight is required.");
 
@@ -283,14 +293,15 @@ export default function EditAthleteModal({ open, athlete, onClose, onSaved, onDe
 
     try {
       const updates = {
-        first_name: form.firstName.trim(),
-        last_name:  form.lastName.trim(),
         height:     form.height.trim(),
         weight:     form.weight.trim(),
-        email:      form.email.trim()    || null,
         sport:      form.sport.trim()    || null,
         position:   form.position.trim() || null,
       };
+      updates.first_name = form.firstName.trim();
+      updates.last_name  = form.lastName.trim();
+      updates.email      = form.email.trim() || null;
+      if (legacyUnder13) updates.under_13 = false;
 
       const { data, error: updateErr } = await supabase
         .from("athletes")
@@ -400,6 +411,12 @@ export default function EditAthleteModal({ open, athlete, onClose, onSaved, onDe
 
         {/* ── Identity ── */}
         <div style={F.sectionLabel}>Identity</div>
+        {isAnonymizedAthlete(athlete) && (
+          <div style={F.error}>
+            This athlete was added as under 13. {UNDER13_BLOCKED_MESSAGE} Enter their name and
+            confirm they are 13 or older now, or delete this athlete.
+          </div>
+        )}
         <div style={F.row}>
           <Field
             label="First Name"
@@ -429,6 +446,16 @@ export default function EditAthleteModal({ open, athlete, onClose, onSaved, onDe
           onChange={set("email")}
           autoComplete="email"
         />
+        {isAnonymizedAthlete(athlete) && (
+          <label style={{ display: "flex", alignItems: "center", gap: "8px", fontSize: "14px", color: "var(--text)", cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={form.ageConfirmed}
+              onChange={(e) => setForm((f) => ({ ...f, ageConfirmed: e.target.checked }))}
+            />
+            {ATHLETE_AGE_CONFIRM_LABEL}
+          </label>
+        )}
 
         <div style={F.divider} />
 

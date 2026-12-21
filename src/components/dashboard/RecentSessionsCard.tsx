@@ -522,9 +522,20 @@ export function RecentSessionsCard({ dash, modePills, sessionPath }: Props) {
                 Previous
               </button>
 
-              {/* Page dots */}
-              <div style={{ display: "flex", alignItems: "center", gap: 5 }}>
-                {Array.from({ length: totalSessionPages }).map((_, i) => (
+              {/* Page dots — a sliding window of at most MAX_DOTS, so a large
+                  program (hundreds of sessions) never overflows the card. */}
+              {(() => {
+                const MAX_DOTS = 7;
+                const count = Math.min(MAX_DOTS, totalSessionPages);
+                const start = Math.max(0, Math.min(sessionPage - Math.floor(count / 2), totalSessionPages - count));
+                const more = isDark ? "rgba(255,255,255,0.35)" : "rgba(20,20,40,0.35)";
+                const ellipsis = (key: string) => (
+                  <span key={key} aria-hidden="true" style={{ fontSize: 11, fontWeight: 700, color: more, letterSpacing: 1 }}>…</span>
+                );
+                return (
+              <div style={{ display: "flex", alignItems: "center", gap: 5, minWidth: 0, flexWrap: "nowrap" }}>
+                {start > 0 && ellipsis("pre")}
+                {Array.from({ length: count }, (_, k) => start + k).map((i) => (
                   <button
                     key={i}
                     type="button"
@@ -544,7 +555,15 @@ export function RecentSessionsCard({ dash, modePills, sessionPath }: Props) {
                     aria-label={`Page ${i + 1}`}
                   />
                 ))}
+                {start + count < totalSessionPages && ellipsis("post")}
+                {totalSessionPages > MAX_DOTS && (
+                  <span style={{ marginLeft: 6, fontSize: 11, fontWeight: 700, color: more, fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" }}>
+                    {sessionPage + 1} / {totalSessionPages}
+                  </span>
+                )}
               </div>
+                );
+              })()}
 
               <button
                 type="button"

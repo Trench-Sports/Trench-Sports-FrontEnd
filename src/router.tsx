@@ -40,7 +40,7 @@ import { platform } from "./platform";
 import { track } from "./lib/telemetry";
 import { isAdultDob } from "./lib/age";
 
-const REQUIRED_FIELDS = ["first_name", "last_name", "position", "city", "state", "date_of_birth"] as const;
+const REQUIRED_FIELDS = ["first_name", "last_name", "position", "city", "state", "date_of_birth", "age_confirmed_at"] as const;
 
 function isComplete(p: any) {
   if (!p) return false;
@@ -50,7 +50,8 @@ function isComplete(p: any) {
     if (v === null || v === undefined) return false;
     if (typeof v === "string" && !v.trim()) return false;
   }
-  // Under-18 (or garbage) DOB → back to onboarding, which refuses to proceed.
+  // No 18+ checkbox, or an under-18 (or garbage) DOB → back to onboarding,
+  // which refuses to proceed.
   return isAdultDob(p.date_of_birth);
 }
 
@@ -106,7 +107,7 @@ function RequireOnboarding({
       try {
         const { data: profile, error } = await supabase
           .from("profiles")
-          .select("program_id, first_name, last_name, position, city, state, date_of_birth")
+          .select("program_id, first_name, last_name, position, city, state, date_of_birth, age_confirmed_at")
           .eq("user_id", user.id)
           .maybeSingle();
 
@@ -172,6 +173,9 @@ export const router = createBrowserRouter([
       { path: "/invite/:token", element: <Invite /> },
       { path: "/onboarding", element: <Onboarding /> },
       { path: "/dummy",      element: <Lazy><Dummy /></Lazy> },
+      // The real dashboard on simulated data (src/lib/pitchMock.ts) — for
+      // investor decks and live demos. No auth, no real reads or writes.
+      { path: "/pitch",      element: <Lazy><Dashboard /></Lazy> },
       { path: "/contact",    element: <Contact /> },
       // ── Audience use-case pages (one template, one content entry each) ──
       { path: "/college",    element: <UseCasePage slug="college" /> },

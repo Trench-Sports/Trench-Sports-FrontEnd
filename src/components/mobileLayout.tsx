@@ -11,6 +11,7 @@ import logoDark from "../images/NEW Master TS Logo Enhancement Set 1-03.png";
 import logoLight from "../images/NEW Master TS Logo Enhancement Set 1-01.png";
 import { IconSun, IconMoon } from "./icons";
 import { OpeningSplash } from "./brandLoaders";
+import BirthdayGreeting from "./birthdayGreeting";
 
 export default function MobileLayout() {
   const loc = useLocation();
@@ -89,6 +90,7 @@ export default function MobileLayout() {
       >
         <Outlet />
       </main>
+      <BirthdayGreeting />
     </div>
   );
 }
