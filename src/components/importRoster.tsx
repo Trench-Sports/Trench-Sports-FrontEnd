@@ -24,6 +24,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import Modal from "./modal";
 import { supabase } from "../supabaseClient";
+import { isUnder13, MIN_ATHLETE_AGE, UNDER13_BLOCKED_MESSAGE } from "../lib/age";
 import { useEntitlements } from "../lib/entitlements";
 import { IconBan, IconUsers } from "./icons";
 
@@ -440,6 +441,8 @@ export default function ImportRosterModal({
   const [previewError, setPreviewError] = useState<string | null>(null);
   /** Warning acknowledgment checkbox */
   const [warningsAcknowledged, setWarningsAcknowledged] = useState(false);
+  /** Coach confirms every athlete in the roster is 13+ (most rows have no DOB). */
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
 
   // ── Step 3 — Confirm ──────────────────────────────────────────────────────
   const [importing, setImporting] = useState(false);
@@ -462,6 +465,7 @@ export default function ImportRosterModal({
       setImportError(null);
       setImportResult(null);
       setWarningsAcknowledged(false);
+      setAgeConfirmed(false);
       setIsDragging(false);
       // Drop the cached roster size so a second import in the same session
       // re-counts — the first import changed it.
@@ -541,6 +545,7 @@ export default function ImportRosterModal({
     activeErrors === 0 &&
     importableCount > 0 &&
     overCapBy === 0 &&
+    ageConfirmed &&
     (activeWarnings === 0 || warningsAcknowledged);
 
   // ── Template download ─────────────────────────────────────────────────────
@@ -639,6 +644,9 @@ export default function ImportRosterModal({
           }
           if (data.date_of_birth && !isValidDate(data.date_of_birth)) {
             return { csvLine: idx + 3, data, status: "error", reason: `Invalid date format "${data.date_of_birth}" — use YYYY-MM-DD or MM/DD/YYYY`, duplicate: null, skipped: false };
+          }
+          if (data.date_of_birth && isUnder13(normaliseDate(data.date_of_birth))) {
+            return { csvLine: idx + 3, data, status: "error", reason: `Under ${MIN_ATHLETE_AGE} — ${UNDER13_BLOCKED_MESSAGE} Remove or skip this row.`, duplicate: null, skipped: false };
           }
 
           // Duplicate check
@@ -905,7 +913,6 @@ export default function ImportRosterModal({
     const effectiveErrors   = rows.filter((r) => !r.skipped && r.status === "error");
     const effectiveWarnings = rows.filter((r) => !r.skipped && r.status === "warning");
     const effectiveValid    = rows.filter((r) => !r.skipped && r.status === "valid");
-
     return (
       <div style={{ display: "flex", flexDirection: "column", gap: 0 }}>
         {/* Sticky summary bar */}
@@ -1094,6 +1101,26 @@ export default function ImportRosterModal({
               )}
             </div>
           </div>
+        )}
+
+        {/* Age confirmation — required for every import */}
+        {activeErrors === 0 && (
+          <label style={{
+            display: "flex", alignItems: "flex-start", gap: 10, marginTop: 16,
+            padding: "11px 13px", borderRadius: 11,
+            border: "1px solid var(--ir-divider)",
+            cursor: "pointer",
+          }}>
+            <input
+              type="checkbox"
+              checked={ageConfirmed}
+              onChange={(e) => setAgeConfirmed(e.target.checked)}
+              style={{ marginTop: 2, accentColor: "#b400ff", flexShrink: 0 }}
+            />
+            <span style={{ fontSize: 13, color: "var(--ir-muted)", lineHeight: 1.5 }}>
+              I confirm every athlete in this roster is {MIN_ATHLETE_AGE} years of age or older. {UNDER13_BLOCKED_MESSAGE}
+            </span>
+          </label>
         )}
 
         {/* Warning acknowledgment */}

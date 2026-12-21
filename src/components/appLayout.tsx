@@ -16,6 +16,7 @@ import logoDark from "../images/NEW Master TS Logo Enhancement Set 1-03.png";
 import logoLight from "../images/NEW Master TS Logo Enhancement Set 1-01.png";
 import { IconSun, IconMoon } from "./icons";
 import { OpeningSplash } from "./brandLoaders";
+import BirthdayGreeting from "./birthdayGreeting";
 
 // ── Bottom nav tabs — point at the /m/* routes so native taps stay on the
 //    mobile pages even if the shell ever falls through to AppLayout.
@@ -66,6 +67,7 @@ export default function AppLayout() {
         <main className="mMain">
           <Outlet />
         </main>
+        <BirthdayGreeting />
 
 
       </div>
@@ -85,6 +87,7 @@ export default function AppLayout() {
           <Outlet />
         </div>
       </main>
+      <BirthdayGreeting />
     </div>
   );
 }

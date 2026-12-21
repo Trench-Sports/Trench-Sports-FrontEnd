@@ -1,7 +1,14 @@
 // src/lib/age.ts
-// Account holders (coaches/admins) must be adults. Mirrored server-side by the
-// profiles_enforce_min_age trigger in supabase/profiles_min_age.sql — keep the
-// two thresholds in sync.
+// Account holders (coaches/admins) must be adults. They tick an 18+ checkbox
+// at signup/onboarding (profiles.age_confirmed_at — see
+// supabase/profiles_age_attestation.sql) and give a DOB, which is checked here
+// and by the profiles_enforce_min_age trigger (profiles_min_age.sql) and used
+// for the in-app birthday message.
+//
+// Athletes must be MIN_ATHLETE_AGE or older (privacy policy, Nov 2026: the
+// Services are not for children under 13). Coaches confirm it when adding an
+// athlete; a known DOB is checked here and by the athletes_block_under13
+// trigger (supabase/athletes_block_under13.sql) — keep the thresholds in sync.
 
 export const MIN_ACCOUNT_AGE = 18;
 
@@ -35,5 +42,27 @@ export function maxAdultDob(today: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 }
+
+/** Athletes younger than this may not be added to Trench Sports. */
+export const MIN_ATHLETE_AGE = 13;
+
+/** True when a valid DOB says the athlete is under 13. Unknown/blank DOB → false. */
+export function isUnder13(dob: string | null | undefined): boolean {
+  const age = ageFromDob(dob ?? "");
+  return age !== null && age < MIN_ATHLETE_AGE;
+}
+
+export const ATHLETE_AGE_CONFIRM_LABEL = `I confirm this athlete is ${MIN_ATHLETE_AGE} years of age or older.`;
+
+export const UNDER13_BLOCKED_MESSAGE =
+  `Trench Sports is not available for athletes under ${MIN_ATHLETE_AGE}.`;
+
+/** An athlete stored under the old under-13 "Athlete N" scheme (before Nov 2026). */
+export function isAnonymizedAthlete(a: { first_name?: string | null; last_name?: string | null; under_13?: boolean | null } | null | undefined): boolean {
+  if (!a) return false;
+  return !!a.under_13 || (a.first_name === "Athlete" && /^\d+$/.test(a.last_name ?? ""));
+}
+
+export const AGE_CONFIRM_LABEL = `I confirm I am ${MIN_ACCOUNT_AGE} years of age or older.`;
 
 export const UNDERAGE_MESSAGE = `You must be at least ${MIN_ACCOUNT_AGE} years old to create a Trench Sports account.`;

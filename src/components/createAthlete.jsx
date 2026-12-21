@@ -23,6 +23,7 @@
 //                            (athlete is also implicitly on the core team via athletes.core_team_id)
 
 import React, { useEffect, useState, useCallback } from "react";
+import { ATHLETE_AGE_CONFIRM_LABEL, UNDER13_BLOCKED_MESSAGE } from "../lib/age";
 import Modal from "./modal";
 import { supabase } from "../supabaseClient";
 
@@ -225,6 +226,7 @@ const SPORTS = [
 const EMPTY_FORM = {
   firstName: "",
   lastName: "",
+  ageConfirmed: false,
   height: "",
   weight: "",
   sport: "Football",
@@ -352,6 +354,7 @@ export default function CreateAthleteModal({ open, onClose, onCreated }) {
     if (!form.lastName.trim())  return setError("Last name is required.");
     if (!form.height.trim())    return setError("Height is required — enter as feet and inches, e.g. 5'11\".");
     if (!form.weight.trim())    return setError("Weight is required.");
+    if (!form.ageConfirmed)     return setError(`Please confirm the athlete's age. ${UNDER13_BLOCKED_MESSAGE}`);
 
     if (!userMeta) return setError("Profile not loaded yet — please wait.");
 
@@ -513,6 +516,18 @@ export default function CreateAthleteModal({ open, onClose, onCreated }) {
               autoComplete="family-name"
             />
           </div>
+          <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", fontSize: "14px", color: "var(--text)", cursor: "pointer", lineHeight: 1.4 }}>
+            <input
+              type="checkbox"
+              checked={form.ageConfirmed}
+              onChange={(e) => setForm((f) => ({ ...f, ageConfirmed: e.target.checked }))}
+              style={{ marginTop: 2 }}
+            />
+            <span>
+              {ATHLETE_AGE_CONFIRM_LABEL}
+              <span style={{ display: "block", fontSize: "12px", color: "var(--muted)" }}>{UNDER13_BLOCKED_MESSAGE}</span>
+            </span>
+          </label>
 
           <div style={F.divider} />
 

@@ -1,13 +1,42 @@
 // src/pages/privacy.tsx
+//
+// Text mirrors "Privacy Policy - Trench Sports JK 11-16-2026" (last updated
+// November 16, 2026). Keep the wording in sync with that document — change the
+// document first, then this page.
 import React, { useState } from "react";
 import FooterLogo from "../components/footerLogo";
 import { Link } from "react-router-dom";
 import {
-  IconActivity, IconSettings, IconLock, IconShield, IconSparkles, IconZap,
-  IconUserCheck, IconCalendar, IconClipboard, IconKey, IconDatabase,
-  IconLayers, IconSearch, IconMail, type IconProps,
+  IconActivity, IconSettings, IconLock, IconShield, IconUsers, IconUserCheck,
+  IconClipboard, IconMail, IconFileText, IconCompass, IconCreditCard,
+  IconScale, IconUser, IconPin, IconAlertTriangle, IconBan, type IconProps,
 } from "../components/icons";
 import { useSeo } from "../hooks/useSeo";
+
+const LAST_UPDATED = "November 16, 2026";
+const CONTACT_EMAIL = "support@trenchsports.ai";
+
+/* ─── Helpers ────────────────────────────────────────────── */
+function PolicyTable({ head, rows }: { head: string[]; rows: React.ReactNode[][] }) {
+  return (
+    <div className="ts-privacyTableWrap">
+      <table className="ts-privacyTable">
+        <thead>
+          <tr>{head.map((h) => <th key={h}>{h}</th>)}</tr>
+        </thead>
+        <tbody>
+          {rows.map((r, i) => (
+            <tr key={i}>{r.map((c, j) => <td key={j}>{c}</td>)}</tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+const ContactLink = () => (
+  <a href={`mailto:${CONTACT_EMAIL}`} className="ts-privacyLink">{CONTACT_EMAIL}</a>
+);
 
 /* ─── Section data ───────────────────────────────────────── */
 type Section = {
@@ -19,242 +48,624 @@ type Section = {
 
 const SECTIONS: Section[] = [
   {
-    id: "collect",
-    Icon: IconActivity,
-    title: "What we collect",
+    id: "about",
+    Icon: IconFileText,
+    title: "About this policy",
     content: (
       <>
         <p>
-          Trench Sports collects only what's necessary to power your performance analytics.
-          This includes account information (name, email, program affiliation), athlete profile
-          data (position, physical attributes, date of birth), and session data captured through
-          the sensor hardware (impact location, force readings, timing, and tempo).
+          At Trench Sports, we respect your privacy and are committed to protecting it through
+          compliance with this privacy policy ("Policy"). Please read the following privacy policy
+          to understand how we will treat your information we may collect from you or that you may
+          provide on trenchsports.ai, our mobile apps, sensor hardware and firmware, and all
+          software and applications integrated into the Services and any subsequent URL or software
+          application which may replace them, and all associated websites, URLs, mobile
+          applications and micro sites and all of our services, software, technical, and
+          communications platform(s) available on and through our sites and mobile applications or
+          otherwise on all platforms, and any related features (the "Services"), as well as our
+          practices for collecting, using, maintaining, protecting, and disclosing that
+          information. This policy applies to information we collect: (a) when you use the
+          Services; (b) in e-mail, text and other electronic messages between you and Trench
+          Sports; or (c) through forms you download or access from the Services.
         </p>
         <p>
-          We also collect standard usage information — how you interact with the platform,
-          device type, browser, and session duration — to improve reliability and performance.
-          This data is processed in aggregate and cannot be used to identify you individually.
+          This Policy does not apply to information collected by: (a) us offline or through any
+          other means, including on any third-party website; or (b) any third-party including
+          through any application or content that may link to or be accessible from or on our
+          Website.
         </p>
         <p>
-          We do <strong>not</strong> collect biometric identifiers, payment card data (handled
-          directly by our payment processor), or any information unrelated to athletic performance.
+          This Policy also details your choices regarding the use of your Personal Information
+          (identified below) and how you can access and update it. This Policy was last updated
+          on {LAST_UPDATED}.
+        </p>
+        <p>
+          This Policy is a legally binding agreement between you ("User", "you" or "your") and
+          Trench Sports LLC ("Trench Sports," "we," "us," or "our"). Please read this policy
+          carefully to understand our policies and practices regarding your information and how we
+          will treat it. If you do not agree with our policies and practices, your choice is not to
+          use our Services. By accessing or using this Services, you agree to this privacy policy.
+          This policy may change from time to time. Your continued use of the Services after we
+          make changes is deemed to be acceptance of those changes, so please check the policy
+          periodically for updates.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "international",
+    Icon: IconCompass,
+    title: "International visitors",
+    content: (
+      <>
+        <p>
+          Our Services are hosted and operated in the United States. We are a 'data controller'
+          under the EU General Data Protection Regulation respecting certain Program data, and we
+          may collect some 'personally identifiable information' as covered by the laws of other
+          states. We are a 'data processor' on behalf of the Programs, who are the data controller
+          respecting certain User data. The Services are intended for United States residents.
+          Regardless of your location, any information you provide, including any Personal
+          Information, will be transferred to and processed by a computer server located within
+          the United States. If you are using this Services in the EU, any transfer of your data
+          will be carried out in accordance with the law, to safeguard your privacy rights and in
+          the unlikely event of a security breach, give you remedies, or any other similar
+          approved mechanisms.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "collect",
+    Icon: IconActivity,
+    title: "Information we collect about you and how we collect it",
+    content: (
+      <>
+        <p>
+          We may collect several types of information from and about users of our Services,
+          including your name, address, email address, telephone number, and other similar
+          information that can be used to identify you ("Personal Information"). Specifically,
+          when you use our Services, we may collect the following:
+        </p>
+        <ul className="ts-privacyList">
+          <li>
+            <strong>Information you provide to us</strong> when you fill in forms on our Services,
+            including when you subscribe to our service, request further services, or when you
+            report a problem with our Services; contact us; respond to surveys; or place an order.
+          </li>
+          <li><strong>Information we collect through automatic data collection technologies.</strong></li>
+        </ul>
+        <h4 className="ts-privacySub">Collection of Personal Information</h4>
+        <p>
+          We collect Personal Information when you fill out and submit an online form providing us
+          Personal Information, such as your first and last name, mailing address, email address,
+          Program (school), team name, telephone number, and other personally identifying
+          information. We also collect data, which may include Personal Information, when your
+          coaching staff enters it into the Service and when our sensors collect data on your
+          athletic activities. Depending upon the activity, some of the information we ask you to
+          provide is identified as mandatory and some as voluntary. If you do not provide the
+          mandatory data with respect to a particular activity, you will not be able to engage in
+          that activity. We collect, process, and use your personal data for specific purposes if
+          you have given your consent to the collection, processing and use of specific personal
+          data for such purposes. You may withdraw your consent any time.
+        </p>
+        <p>
+          We may collect your Personal Information if processing is necessary for the purposes of
+          our legitimate interests, except where such interest is overridden by your interest; or:
+        </p>
+        <ul className="ts-privacyList">
+          <li>is required due to legal obligations or orders by public authorities or courts,</li>
+          <li>is necessary to substantiate or protect legal claims or to defend against lawsuits, or</li>
+          <li>serves to prevent abuse or other illegal activities.</li>
+        </ul>
+        <p>
+          We will collect Personal Information from Users only if they voluntarily submit such
+          information to us. Users can always refuse to supply Personal Information, except that
+          it may prevent them from engaging in Services related activities. While the California
+          Consumer Privacy Act (CCPA) primarily applies to for-profit businesses, our privacy
+          practices align with CCPA's goals of transparency and security where relevant. See{" "}
+          <em>Additional information for residents of certain states</em> below.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "automatic",
+    Icon: IconSettings,
+    title: "Automatic data collection technologies",
+    content: (
+      <>
+        <p>
+          As you navigate through and interact with our Services, we may use technology
+          (collectively, "Automatic Data Collection Technologies") to collect certain information
+          about equipment, actions, and patterns. We may use these technologies to collect
+          information about your Service activities over time and across third-party services or
+          other online services (behavioral tracking) integrated into or provided in connection
+          with the Services.
+        </p>
+        <p>
+          Automatic Data Collection Technologies collect non-personal identification information.
+          This is information that does not by itself identify a specific individual. We gather
+          certain information about you when you use the Service in several ways. This information
+          is compiled and analyzed on both an individual and an aggregated basis. The information
+          we collect automatically may include Personal Information or we may associate it with
+          Personal Information we collect in other ways or receive from third parties.
+        </p>
+        <PolicyTable
+          head={["Data", "Examples", "How we get it"]}
+          rows={[
+            ["Account", "Name, email, password, role, Program", "Signup and invite forms. Passwords are handled by our authentication provider and never stored in plain text"],
+            ["Athlete profile", "Name, email, date of birth, height, weight, sport, position, team, city and state", "Entered by a Coach or Admin, or imported from a roster file"],
+            ["Session performance", "Force readings, timing, impact location, angle, reaction time, acceleration, Strength Index, heatmaps, raw sensor data", "Recorded by the Bluetooth sensor and uploaded by the app"],
+            ["Device", "Sensor ID, firmware version, app version, platform", "Read from the sensor and app when they connect"],
+            ["Location", "GPS latitude, longitude and accuracy at session start", "Mobile app, only with your device's location permission. You can turn it off in Settings"],
+            ["Usage and errors", "Screens viewed, app events, error reports linked to your account, Program and device", "Our own built-in telemetry. Error reports are scrubbed of athlete performance data"],
+            ["On your device", "Sign-in session, preferences, sensor pairing, sessions waiting to upload", "Stored in your browser or app (local storage)"],
+            ["Messages", "Emails and support requests you send us", "Email"],
+          ]}
+        />
+        <p>
+          Automatic Data Collection Technologies help us to improve our Services and to deliver a
+          better and more personalized service, including by enabling us to: (a) store information
+          about your preferences, allowing us to customize our Services according to your
+          individual needs; (b) speed up your Services; and (c) recognize you when you return to
+          our Services.
+        </p>
+        <div className="ts-privacyCallout">
+          <span className="ts-privacyCalloutIcon"><IconShield size={18} /></span>
+          <p>
+            <strong>We do not use cookies, flash cookies or web beacons, and we do not track you
+            across other websites.</strong> The Service uses your browser's or device's local
+            storage to keep you signed in, remember your preferences, hold sessions that haven't
+            finished uploading, and store a random identifier for that browser or device. You can
+            clear this data at any time through your browser or device settings; doing so will
+            sign you out.
+          </p>
+        </div>
+        <p>
+          Some content or applications connected to the Services are served by third-parties,
+          content providers, and application providers. We do not control these third parties'
+          tracking technologies or how they may be used. If you have any questions about an
+          advertisement or other targeted content, you should contact the responsible provider
+          directly.
         </p>
       </>
     ),
   },
   {
     id: "use",
-    Icon: IconSettings,
-    title: "How we use your data",
+    Icon: IconActivity,
+    title: "Use and processing of collected information",
     content: (
       <>
         <p>
-          Your data powers your dashboard — session summaries, heatmaps, force trends, and
-          historical comparisons. It is used to authenticate your account, sync sessions across
-          devices, and deliver the real-time feedback loop the platform is built on.
+          Trench Sports processes your Personal Information to provide and improve our Services,
+          manage accounts, and fulfill requests. We process this information based on consent,
+          contractual necessity, or providing our Services.
         </p>
+        <PolicyTable
+          head={["Purpose", "Data used"]}
+          rows={[
+            ["Sign you in and control what each role can see", "Account, role, Program"],
+            ["Build dashboards: summaries, heatmaps, force trends, Strength Index, leaderboards, fatigue and trend insights (features vary by tier)", "Session performance, athlete profile"],
+            ["Compare and rank athletes within a Program", "Session performance, team and position"],
+            ["Generate coaching insight cards with our own rules engine. No data is sent to outside AI providers", "Session performance"],
+            ["Run the exports and integrations a Program turns on: CSV and raw exports, Partner API, Teamworks AMS", "The Program's session and athlete data, sent only where the Program directs"],
+            ["Pair sensors, deliver firmware updates, and match offline sessions to the right athlete", "Device, on-device data"],
+            ["Record where sessions take place, and link unclaimed sessions to the right sensor", "Location"],
+            ["Fix bugs, monitor reliability, prevent abuse and plan features", "Usage and errors"],
+            ["Answer support requests and send account emails such as invites and password resets", "Account, messages"],
+            ["Meet legal obligations and enforce our Terms", "Any data needed for that purpose"],
+          ]}
+        />
+        <div className="ts-privacyCallout ts-privacyCallout--purple">
+          <span className="ts-privacyCalloutIcon"><IconBan size={18} /></span>
+          <p>
+            <strong>Product improvement and AI.</strong> We may use aggregated, de-identified
+            statistics to improve our sensors and algorithms. We do not train AI models on data
+            that identifies athletes. Before we change this, we will update this policy, give 14
+            days' notice, and offer a way to opt out.
+          </p>
+        </div>
         <p>
-          Coaches within the same program can access athlete data only when the athlete's account
-          is enrolled in that program. Data is always scoped — no cross-program visibility, no
-          anonymous pooling of individual records.
+          We use information that we collect about you or that you provide to us, including any
+          Personal Information:
         </p>
-        <p>
-          We may use aggregated, de-identified usage data to improve platform performance,
-          tune sensor firmware, and prioritize product features. This data is statistical in
-          nature and cannot be traced back to any individual user.
-        </p>
+        <ul className="ts-privacyList">
+          <li>To present our Services and its contents to you;</li>
+          <li>To provide you with information, products or services that you request from us;</li>
+          <li>To fulfill any other purpose for which you provide it;</li>
+          <li>To provide you with notices about your account;</li>
+          <li>To carry out our obligations and enforce our rights arising from any contracts entered into between you and us, including for billing and collection;</li>
+          <li>To notify you about changes to our Services or any products or services we offer or provide through it;</li>
+          <li>To allow you to participate in interactive features on our Services;</li>
+          <li>To administer our Services, including by monitoring and analyzing our Services traffic and usage patterns;</li>
+          <li>In any other way we may describe when you provide the information;</li>
+          <li>For any other purpose with your consent.</li>
+        </ul>
       </>
     ),
   },
   {
     id: "sharing",
-    Icon: IconLock,
-    title: "No third-party sharing",
+    Icon: IconUsers,
+    title: "Who can see and receive data",
     content: (
       <>
+        <ul className="ts-privacyList">
+          <li>
+            <strong>Within your Program.</strong> Athletes see only their own data. Coaches and
+            Admins see athletes in their own Program. No Program can see another Program's data.
+          </li>
+          <li>
+            <strong>Service providers.</strong> Companies that host and run the platform, such as
+            Supabase (database, authentication and account email) and Vercel (hosting), plus
+            providers we use for payments, email and support. They may use data only to provide
+            services to us.
+          </li>
+          <li>
+            <strong>Destinations your Program chooses.</strong> For example, Teamworks AMS or a
+            partner using your Program's API key.
+          </li>
+          <li>
+            <strong>Legal reasons.</strong> When the law or valid legal process requires it, or to
+            protect someone's safety. Where we are allowed to, we will tell you first.
+          </li>
+          <li>
+            <strong>Business transfers.</strong> If we are involved in a merger, acquisition or
+            sale of assets, data may transfer. We will require the buyer to honor this policy.
+          </li>
+        </ul>
+        <h4 className="ts-privacySub">Disclosure of information</h4>
+        <p>
+          Trench Sports will not share or disclose your Personal Information to third parties
+          without your consent, except:
+        </p>
+        <ul className="ts-privacyList">
+          <li>where necessary to provide Services,</li>
+          <li>to comply with any court order, law or legal process, including to respond to any government or regulatory request,</li>
+          <li>to fulfill the purpose for which you provide it;</li>
+          <li>with your consent;</li>
+          <li>to enforce or apply our Terms of Use and other agreements, including for billing and collection purposes;</li>
+          <li>if we believe disclosure is necessary or appropriate to protect the rights, property, or safety of us, our community or others; or</li>
+          <li>for any other purpose disclosed by us when you provide the information.</li>
+        </ul>
         <div className="ts-privacyCallout">
           <span className="ts-privacyCalloutIcon"><IconShield size={18} /></span>
           <p>
-            <strong>Trench Sports does not sell, rent, license, or share your personal data
-            with any third party</strong> — full stop. Your performance data belongs to you
-            and your program. Period.
+            <strong>Trench Sports does not sell your Personal Information.</strong> Trench Sports
+            does not collect any Sensitive Personal Information as defined by US Privacy Laws.
           </p>
         </div>
+      </>
+    ),
+  },
+  {
+    id: "payment",
+    Icon: IconCreditCard,
+    title: "Payment processing",
+    content: (
+      <>
         <p>
-          The only exceptions are narrow, operational, and non-commercial in nature:
-        </p>
-        <ul className="ts-privacyList">
-          <li>
-            <strong>Infrastructure providers</strong> — cloud hosting and database services
-            that store your data under strict data processing agreements with no independent
-            right to access or use your data.
-          </li>
-          <li>
-            <strong>Payment processing</strong> — handled by a PCI-compliant processor.
-            Trench Sports never sees or stores your full card details.
-          </li>
-          <li>
-            <strong>Legal requirements</strong> — if required by law or valid legal process,
-            we will notify you to the extent permitted before complying.
-          </li>
-        </ul>
-        <p>
-          We do not use advertising networks, data brokers, or tracking pixels that report
-          your behavior to third parties. Trench Sports does not run ads and does not
-          monetize user data.
+          If you purchase the Services, you may be required to provide payment details, which will
+          be processed through a third-party payment processor. Trench Sports does not store
+          sensitive payment information directly.
         </p>
       </>
     ),
   },
   {
     id: "security",
-    Icon: IconShield,
-    title: "How we secure your data",
+    Icon: IconLock,
+    title: "Managing and securing your information",
+    content: (
+      <>
+        <h4 className="ts-privacySub">Managing information</h4>
+        <p>
+          You may delete certain Personal Information through your account settings on the
+          Services. However, we may retain data as necessary to meet our legal obligations.
+        </p>
+        <h4 className="ts-privacySub">Security of information</h4>
+        <p>
+          The security of Personal Information is important to us, but no method of transmission
+          over the Internet, or method of electronic storage is 100% secure. While we strive to
+          use commercially acceptable means to protect Personal Information, we cannot guarantee
+          its absolute security.
+        </p>
+        <h4 className="ts-privacySub">Exercising your rights</h4>
+        <p>
+          Users may exercise data rights under applicable law by contacting Trench Sports directly
+          (please see the <em>Contact us</em> section below). We may require verification to
+          process these requests to protect your privacy and security.
+        </p>
+        <p>We may, from time to time, send you e-mail if you have requested us to do so.</p>
+      </>
+    ),
+  },
+  {
+    id: "eu",
+    Icon: IconScale,
+    title: "EU residents",
     content: (
       <>
         <p>
-          Security is not an afterthought at Trench Sports — it's built into the architecture.
-          All data transmitted between your device and our servers is encrypted in transit
-          using TLS 1.2 or higher. Data stored on our servers is encrypted at rest using
-          AES-256.
+          The Services are for U.S. Users. If you are a data subject, EU residents may have the
+          following legal rights: (A) the right of access to personal data relating to you; (B)
+          the right to correct any mistakes in your personal information; (C) the right to
+          restrict or object to your personal data being processed; (D) the right to receive
+          and/or have your personal data ported to another data controller; (E) the right to
+          erasure; (F) the right to provide instructions regarding the processing of your personal
+          data after your death; (G) the right to stop receiving marketing emails; and (H)
+          compensation for damage caused by contravention of the law.
         </p>
-        <div className="ts-privacySecurityGrid">
-          {[
-            { Icon: IconKey, label: "TLS 1.2+", sub: "Encryption in transit" },
-            { Icon: IconDatabase, label: "AES-256", sub: "Encryption at rest" },
-            { Icon: IconLayers, label: "Row-level security", sub: "Per-account data isolation" },
-            { Icon: IconSearch, label: "Access logging", sub: "Audit trails on all reads" },
-          ].map((item) => (
-            <div className="ts-privacySecCard" key={item.label}>
-              <span className="ts-privacySecIcon"><item.Icon size={20} /></span>
-              <strong>{item.label}</strong>
-              <span className="ts-muted" style={{ fontSize: 12 }}>{item.sub}</span>
-            </div>
-          ))}
-        </div>
+        <h4 className="ts-privacySub">A. Right to access to personal data relating to you</h4>
         <p>
-          Access to production data is restricted to authorized personnel only, with
-          role-based permissions and audit logging. We conduct periodic security reviews
-          and keep dependencies up to date.
+          EU residents may ask to see what personal data we hold about you and be provided with:
+          (1) a copy; (2) details of the purpose for which it is being or is to be processed; (3)
+          details of the recipients or classes of recipients to whom it is or may be disclosed,
+          including if they are overseas and what protections are used for those oversea
+          transfers; (4) the period for which it is held (or the criteria we use to determine how
+          long it is held); (5) any information available about the source of that data; and (6)
+          whether we carry out an automated decision-making, or profiling, and where we do
+          information about the logic involved and the envisaged outcome or consequences of that
+          decision or profiling.
         </p>
         <p>
-          If you believe you've discovered a security vulnerability, please report it
-          directly to{" "}
-          <a href="mailto:calvin@trenchsports.ai" className="ts-privacyLink">
-            calvin@trenchsports.ai
-          </a>{" "}
-          with "SECURITY" in the subject line. We take all reports seriously and respond
-          within 48 hours.
+          See the <em>Contact us</em> section below for details of who to contact to make a
+          request for your personal data. To help us find the information easily, please give us
+          as much information as possible about the type of information you would like to see.
+        </p>
+        <h4 className="ts-privacySub">B. Right to correct any mistakes in your personal information</h4>
+        <p>
+          You can require us to correct any mistakes in your personal information, free of
+          charge. If you would like to do this, please: (1) email, call or write to us (see the{" "}
+          <em>Contact us</em> section below), (2) let us have enough information to identify you,
+          and (3) let us know the information that is incorrect and how it should be corrected.
+        </p>
+        <h4 className="ts-privacySub">C. Right to restrict or prevent processing of personal data</h4>
+        <p>
+          You may request that we stop processing your personal data if: (1) you do not think
+          that your data is accurate and we will start processing again once we have confirmed
+          that it is accurate; (2) the processing is unlawful but you do not want us to erase your
+          data; (3) we no longer need the personal data for our processing, but you need the data
+          to establish, exercise or defend legal claims; or (4) you have objected to processing
+          because you believe that your interests should override our legitimate interests.
+        </p>
+        <h4 className="ts-privacySub">D. Right to ask us to stop contacting you directly</h4>
+        <p>
+          You can ask us to stop contacting you at any time. If you would like to do this, please:
+          (1) click on the link in the footer of any email you receive from us or on our behalf;
+          or (2) contact us (please see the <em>Contact us</em> section below).
+        </p>
+        <h4 className="ts-privacySub">E. What will happen if your rights are breached?</h4>
+        <p>
+          If an EU resident's statutory rights are violated you may be entitled to remedies,
+          including monetary damages.
         </p>
       </>
     ),
   },
   {
-    id: "ai",
-    Icon: IconSparkles,
-    title: "AI model training & your opt-out",
+    id: "children",
+    Icon: IconUser,
+    title: "Children under the age of 13",
     content: (
       <>
         <p>
-          Trench Sports is building personalized AI models to improve coaching
-          recommendations, detect performance patterns, and surface insights specific to
-          your sport and training style. To do this well, we may use anonymized and
-          aggregated session data to train these models.
-        </p>
-        <div className="ts-privacyCallout ts-privacyCallout--purple">
-          <span className="ts-privacyCalloutIcon"><IconZap size={18} /></span>
-          <p>
-            <strong>Participation in AI model training is optional.</strong> You can opt out
-            at any time from your account settings under{" "}
-            <em>Privacy &amp; Data → AI Training Preferences</em>. Opting out has no effect
-            on your access to the platform or the quality of your personal dashboard.
-          </p>
-        </div>
-        <p>
-          When AI training is enabled, only de-identified, aggregated data is used — never
-          raw personal information or individually identifiable session records.
-          Your data is never used to train models for or shared with external organizations.
-        </p>
-        <p>
-          If you opt out, any previously contributed data is excluded from future training
-          runs. You may opt back in at any time. We will notify you before any material
-          change to how AI training data is collected or used.
+          Our Services is not intended for children under 13 years of age. No one under age 13
+          may provide any information to or on the Services. We do not knowingly collect Personal
+          Information from children under 13. If you are under 13, do not use or provide any
+          information on this Services or on or through any of its features/register on the
+          Services, make any purchases through the Services, or provide any information about
+          yourself to us, including your name, address, telephone number, e-mail address or any
+          screen name or user name you may use. If we learn we have collected or received Personal
+          Information from a child under 13 without verification of parental consent, we will
+          delete that information. If you believe we might have any information from or about a
+          child under 13, please contact us (please see the <em>Contact us</em> section below).
         </p>
       </>
     ),
   },
   {
-    id: "rights",
-    Icon: IconUserCheck,
-    title: "Your rights & controls",
+    id: "states",
+    Icon: IconPin,
+    title: "Additional information for residents of certain states",
     content: (
       <>
         <p>
-          You are in control of your data. As a Trench Sports user you have the right to:
+          Residents of certain states, including California, Colorado, Connecticut, Nevada, Utah,
+          Virginia, and Washington (the "States") may have additional rights. Where we collect
+          Personal Information from residents of the States we comply with the consumer privacy
+          laws and/or health data and privacy laws of the States ("US Privacy Laws"). This
+          Supplemental US Privacy Notice applies to residents of the States ("you" or "your").
         </p>
+        <p>For the purposes of this Section, the following categories of information are not Personal Information:</p>
         <ul className="ts-privacyList">
-          <li><strong>Access</strong> — Request a copy of all data associated with your account.</li>
-          <li><strong>Correction</strong> — Update or correct inaccurate profile or session data.</li>
-          <li><strong>Deletion</strong> — Request full deletion of your account and associated data.
-            Session data tied to a program may be retained in de-identified aggregate form.</li>
-          <li><strong>Portability</strong> — Export your session history in a standard format (CSV/JSON)
-            from the dashboard at any time.</li>
-          <li><strong>Opt-out of AI training</strong> — Disable AI training data contribution in your
-            account settings with immediate effect.</li>
-          <li><strong>Withdraw consent</strong> — You may withdraw any previously granted consent
-            at any time without affecting your access to the service.</li>
+          <li>Publicly available information;</li>
+          <li>Deidentified or aggregated data; or</li>
+          <li>Information otherwise excluded from the scope of US Privacy Laws.</li>
+        </ul>
+        <p>This Supplemental Privacy Notice provides the following information to residents of the States:</p>
+        <ul className="ts-privacyList">
+          <li>Categories of Personal Information we collect;</li>
+          <li>Purposes for which we use Personal Information;</li>
+          <li>Categories of Personal Information we disclose to third parties;</li>
+          <li>Categories of third parties to which we disclose Personal Information; and</li>
+          <li>
+            How residents of the States can exercise their rights under US Privacy Laws: the right
+            to access, correct, or delete Personal Information; the right to obtain a portable copy
+            of Personal Information; the right to limit the use of sensitive personal data in
+            certain circumstances; and the right to opt out of targeted advertising, sales of
+            personal data, or profiling.
+          </li>
         </ul>
         <p>
-          To exercise any of these rights, visit your account settings or contact us at{" "}
-          <a href="mailto:calvin@trenchsports.ai" className="ts-privacyLink">
-            calvin@trenchsports.ai
-          </a>
-          . We will respond within 30 days. Requests are free of charge.
+          California residents have the right to notify the Privacy Enforcement &amp; Protection
+          Unit of the California Attorney General's Office if you believe we have not handled your
+          personal data in accordance with the laws.
+        </p>
+
+        <h4 className="ts-privacySub">Categories of non-sensitive Personal Information</h4>
+        <p>
+          The table below outlines the categories of Personal Information we may collect about
+          residents of the States and whether and how they are disclosed to third parties. We
+          collect Personal Information from the following sources: directly from our Users, and
+          inferences from your activity.
+        </p>
+        <PolicyTable
+          head={["Category", "Examples", "Purpose(s)", "Disclosure to a 3rd party", "Retention period"]}
+          rows={[
+            [
+              <strong>A. Identifiers</strong>,
+              "Name, mailing address, email address, phone number, program name, team name, city, state",
+              "To communicate with you about your orders or purchases, your account, and your requests for information; to provide support in response to your communications with us; to send you updates about new products and offers that may be of interest to you; to tailor your experience at our Services, showing you content that we think you might be interested in",
+              "This data may be disclosed to Processors",
+              "For as long as necessary to fulfill our legitimate business purposes",
+            ],
+            [
+              <strong>B. Internet / Electronic Activity</strong>,
+              "Information automatically collected from your browser, such as your browser type, viewed webpages, links that are clicked, IP address, mobile device identifier or other unique identifier, sites or apps visited before coming to our Services, the amount of time you spend viewing or using the Services, the number of times you return, or other click-stream or site usage data, emails we send that you open, forward, or click through to our Services",
+              "To improve our Services, customer service, and user experience",
+              "This data may be disclosed to Processors",
+              "For as long as necessary to fulfill our legitimate business purposes",
+            ],
+            [
+              <strong>C. Imprecise Geolocational Data</strong>,
+              "Information automatically collected from your device, such as your internet service provider's address; your internet protocol or IP address; your MAC address; your operating system; and the type of handheld or mobile device used to link to the web page",
+              "To improve our Services, customer service, and user experience",
+              "This data may be disclosed to Processors",
+              "For as long as necessary to fulfill our legitimate business purposes",
+            ],
+          ]}
+        />
+
+        <h4 className="ts-privacySub">Disclosing personal data</h4>
+        <p>
+          We disclose Personal Information to the following categories of third parties:{" "}
+          <strong>Processors.</strong> We use processors to securely handle Personal Information
+          on our behalf and only on our instructions. These companies may not use your Personal
+          Information for their own purposes.
+        </p>
+
+        <h4 className="ts-privacySub">Exercising your Personal Information rights</h4>
+        <p>Residents of the States may have the following rights under US Privacy Laws:</p>
+        <p>
+          <strong>The Right to Access/Know.</strong> You have the right to request any or all of
+          the following information relating to your Personal Information we have collected and
+          disclosed in the last 12 months, upon verification of your identity:
+        </p>
+        <ul className="ts-privacyList">
+          <li>The specific pieces of information we have collected about you;</li>
+          <li>The categories of Personal Information we have collected about you;</li>
+          <li>The categories of sources of the Personal Information;</li>
+          <li>The categories of Personal Information that we have disclosed to third parties for a business purpose, and the categories of recipients to whom this information was disclosed;</li>
+          <li>The categories of Personal Information we have sold and the categories of third parties to whom the information was sold; and</li>
+          <li>The business or commercial purposes for collecting or selling the Personal Information.</li>
+        </ul>
+        <p>
+          You have the right to receive your Personal Information in a structured and commonly
+          used format so that it can be transferred to another entity ("data portability").
+        </p>
+        <p>
+          <strong>The Right to Request Deletion.</strong> You have the right to request the
+          deletion of Personal Information we have collected from you, subject to certain
+          exceptions.
+        </p>
+        <p>
+          <strong>The Right to Opt Out of Personal Information Sales or Sharing.</strong> You have
+          the right to opt-out of the sale or share of your Personal Information by a business.
+        </p>
+        <p>
+          <strong>Do Not Disclose My Sensitive Personal Information.</strong> You have the right
+          to limit how your sensitive Personal Information is disclosed with third parties. We do
+          not collect any sensitive Personal Information.
+        </p>
+        <p>
+          <strong>Right to Correct/Right to Rectification.</strong> In certain circumstances, you
+          have the right to request correction of any inaccurate Personal Information. Upon
+          verifying the validity of your request, we will use commercially reasonable efforts to
+          correct your Personal Information as directed, taking into account the nature of your
+          Personal Information and the purposes of maintaining your Personal Information.
+        </p>
+        <p>
+          If you are a resident of a State, you can submit a request to exercise your Personal
+          Information rights under US Privacy Laws by contacting us (please see the{" "}
+          <em>Contact us</em> section below). To protect your privacy, we may need to authenticate
+          your identity before we respond to your rights request. We will use commercially
+          reasonable efforts to verify your identity for this purpose. Any information you provide
+          to authenticate your identity will only be used to process your rights request. Please
+          be aware that we do not accept or process rights requests through other means (e.g., via
+          fax or social media).
+        </p>
+        <p>
+          We will respond to your rights request within 45 days, though in certain cases we may
+          inform you that we will need up to another 45 days to act on your request. If we suspect
+          fraudulent or malicious activity on or from your account, we will delay taking action on
+          your request until we can appropriately verify your identity and the request as
+          authentic. Also note that each of the rights are subject to certain exceptions. If you
+          believe our response to your rights request is insufficient, you can appeal our decision
+          by contacting us (please see the <em>Contact us</em> section below) and we will inform
+          you of our final decision within 45 days.
+        </p>
+        <p>
+          We reserve the right to decline to process, or charge a reasonable fee for, requests
+          that are manifestly unfounded, excessive, or repetitive.
         </p>
       </>
     ),
   },
   {
-    id: "retention",
-    Icon: IconCalendar,
-    title: "Data retention",
+    id: "other",
+    Icon: IconAlertTriangle,
+    title: "Do Not Track, social media & data breaches",
     content: (
       <>
+        <h4 className="ts-privacySub">Do Not Track signals</h4>
         <p>
-          We retain your data for as long as your account is active or as needed to provide
-          the service. If you delete your account, personal data is purged within 30 days.
-          Anonymized, aggregated session statistics may be retained indefinitely as they
-          cannot be traced back to any individual.
+          The Service does not respond to "Do Not Track" signals. However, we limit Personal
+          Information collection as outlined in this Policy.
         </p>
+        <h4 className="ts-privacySub">Social media features</h4>
         <p>
-          Backups are rotated on a rolling 90-day cycle. Legal hold obligations may require
-          us to retain certain records for longer; we will inform you if this applies.
+          Our Services may include social media buttons to help you engage with Trench Sports.
+          Interaction with these features is subject to each platform's privacy policy.
+        </p>
+        <h4 className="ts-privacySub">Data breach</h4>
+        <p>
+          In the event of a data breach, Trench Sports will take appropriate steps to mitigate
+          harm and notify affected individuals as required by federal and state data breach
+          notification laws. We are committed to transparency and will provide timely updates
+          regarding any incidents affecting your personal information.
         </p>
       </>
     ),
   },
   {
-    id: "updates",
+    id: "changes",
     Icon: IconClipboard,
-    title: "Policy updates",
+    title: "Changes and amendments",
     content: (
       <>
         <p>
-          We may update this policy as the platform evolves. When we make material changes,
-          we'll notify you via email and display a banner in the dashboard at least 14 days
-          before the changes take effect.
+          Trench Sports reserves the right to modify this Policy as necessary to comply with legal
+          requirements or to reflect our practices. Any changes will be effective upon posting the
+          revised policy on our website. Continued use of the Services constitutes acceptance of
+          any updates to this Policy.
+        </p>
+      </>
+    ),
+  },
+  {
+    id: "contact",
+    Icon: IconMail,
+    title: "Contact us",
+    content: (
+      <>
+        <p>
+          If you have any questions or wish to exercise your rights, please contact us at:
         </p>
         <p>
-          Continued use of the platform after a policy update constitutes acceptance of the
-          revised terms. The effective date at the top of this page always reflects the
-          most recent version.
-        </p>
-        <p>
-          Questions about a specific change? Reach out at{" "}
-          <a href="mailto:calvin@trenchsports.ai" className="ts-privacyLink">
-            calvin@trenchsports.ai
-          </a>
-          .
+          <strong>Trench Sports</strong><br />
+          Email: <ContactLink />
         </p>
       </>
     ),
@@ -268,7 +679,7 @@ export default function Privacy() {
     description: "How Trench Sports collects, uses, and protects athlete and coach data.",
     canonical: "/privacy",
   });
-  const [openSection, setOpenSection] = useState<string | null>("collect");
+  const [openSection, setOpenSection] = useState<string | null>("about");
 
   function toggle(id: string) {
     setOpenSection((prev) => (prev === id ? null : id));
@@ -291,22 +702,16 @@ export default function Privacy() {
           </h1>
 
           <p className="ts-sub" style={{ textAlign: "center", maxWidth: 540, margin: "0 auto" }}>
-            Trench Sports is built on trust. We collect only what's needed, secure
-            everything we hold, and never share your data with third parties — ever.
+            Trench Sports does not sell your Personal Information. This policy explains what we
+            collect, how we use it, and who can see it.
           </p>
 
           <div className="ts-privacyMetaRow">
             <div className="ts-privacyMetaPill">
               <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-                <path d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/>
-              </svg>
-              Effective: January 1, 2025
-            </div>
-            <div className="ts-privacyMetaPill">
-              <svg width="14" height="14" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
                 <path d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z"/>
               </svg>
-              Last updated: March 2026
+              Last updated: {LAST_UPDATED}
             </div>
           </div>
         </div>
@@ -316,26 +721,26 @@ export default function Privacy() {
       <section className="ts-section">
         <div className="ts-container">
           <div className="ts-sectionTitleRow">
-            <h2 className="ts-h2">Our core commitments</h2>
-            <p className="ts-muted">Three things we will never compromise on.</p>
+            <h2 className="ts-h2">At a glance</h2>
+            <p className="ts-muted">The short version. The full policy below governs.</p>
           </div>
 
           <div className="ts-privacyCommitGrid">
             {[
               {
                 Icon: IconShield,
-                title: "Zero third-party sharing",
-                body: "Your performance data is never sold, licensed, or shared with advertisers, data brokers, or any external party.",
+                title: "We don't sell your data",
+                body: "Trench Sports does not sell your Personal Information. We do not use cookies, flash cookies or web beacons, and we do not track you across other websites.",
               },
               {
-                Icon: IconLock,
-                title: "Enterprise-grade security",
-                body: "AES-256 at rest, TLS in transit, row-level isolation, and access audit logs — protecting every byte we hold.",
+                Icon: IconUserCheck,
+                title: "Your Program only",
+                body: "Athletes see only their own data. Coaches and Admins see athletes in their own Program. No Program can see another Program's data.",
               },
               {
-                Icon: IconZap,
-                title: "AI training is opt-in",
-                body: "Contributing your data to improve our AI models is always your choice. Opt out anytime from your account settings.",
+                Icon: IconBan,
+                title: "No AI training on athlete identities",
+                body: "We do not train AI models on data that identifies athletes. Before we change this, we will give 14 days' notice and offer a way to opt out.",
               },
             ].map((c) => (
               <div key={c.title} className="ts-privacyCommitCard">
@@ -409,7 +814,7 @@ export default function Privacy() {
               </div>
             </div>
             <div className="ts-privacyCtaActions">
-              <a href="mailto:calvin@trenchsports.ai" className="ts-btnPrimary">
+              <a href={`mailto:${CONTACT_EMAIL}`} className="ts-btnPrimary">
                 Email us
               </a>
               <Link to="/contact" className="ts-btnSecondary">
@@ -691,6 +1096,43 @@ export default function Privacy() {
           line-height: 1;
           margin-bottom: 2px;
         }
+
+        /* ── Sub-headings & tables inside accordion ── */
+        .ts-privacySub {
+          margin: 6px 0 8px;
+          padding: 0 22px;
+          font-size: 14px;
+          font-weight: 800;
+          color: var(--text);
+        }
+        .ts-privacyTableWrap {
+          margin: 0 22px 14px;
+          overflow-x: auto;
+          border: 1px solid var(--panel-border);
+          border-radius: 14px;
+        }
+        .ts-privacyTable {
+          width: 100%;
+          border-collapse: collapse;
+          font-size: 13px;
+          line-height: 1.55;
+          color: var(--muted);
+        }
+        .ts-privacyTable th {
+          text-align: left;
+          padding: 10px 12px;
+          font-weight: 800;
+          color: var(--text);
+          background: rgba(180,0,255,0.07);
+          white-space: nowrap;
+        }
+        .ts-privacyTable td {
+          padding: 10px 12px;
+          vertical-align: top;
+          border-top: 1px solid var(--panel-border);
+          min-width: 140px;
+        }
+        .ts-privacyTable td:first-child { color: var(--text); font-weight: 700; }
 
         /* ── Link inside accordion ── */
         .ts-privacyLink {

@@ -411,17 +411,15 @@ export default function EditProfileModal({ open, onClose, onSaved }) {
     setDeleting(true);
     setDeleteError("");
     try {
-      // Delete profile row — cascade rules in your DB will clean up related rows.
-      // Auth user deletion requires a server-side function or Supabase admin API;
-      // this removes the profile and signs the user out as a safe client-side action.
-      const { error: delErr } = await supabase
-        .from("profiles")
-        .delete()
-        .eq("user_id", userMeta.userId);
-
+      // Deletes the login (email + password), profile and the person's own
+      // data server-side; Program-owned teams/athletes/sessions are kept with
+      // authorship cleared. See supabase/delete_my_account.sql.
+      const { error: delErr } = await supabase.rpc("delete_my_account");
       if (delErr) throw delErr;
 
-      await supabase.auth.signOut();
+      // The auth user no longer exists, so the server-side sign-out may 401;
+      // clearing the local session is what matters.
+      await supabase.auth.signOut({ scope: "local" });
       // Redirect to root — router will push to /login
       window.location.href = "/";
     } catch (err) {
@@ -766,7 +764,7 @@ function DeleteConfirmModal({ open, onCancel, deleteInput, setDeleteInput, delet
               This action is permanent
             </div>
             <div style={{ fontSize: "13px", color: "var(--muted)", lineHeight: 1.55 }}>
-              Your account, profile, and all associated data will be immediately and irreversibly deleted.
+              Your login, email, profile and personal data will be permanently deleted. Teams, athletes and sessions you created stay with your Program.
               This cannot be undone.
             </div>
           </div>

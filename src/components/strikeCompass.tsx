@@ -1,8 +1,10 @@
 // src/components/strikeCompass.tsx
 //
 // 3-D strike angle visualiser.
-// The bag is a flat 2-D rectangle tilted in 3-D space.
-// An arrow animates in from the angle_deg direction and lands on the bag.
+// The bag is the TSB-400 T-shaped shell (src/tools/bagShape.ts) as a flat
+// panel tilted in 3-D space, with the 8 × 12 sensor pad drawn on the torso.
+// An arrow animates in from the angle_deg direction and lands where the strike
+// actually hit the pad (force-weighted centroid of the event's cells).
 // While the replay is paused (isReplaying=false) the arrow stays visible
 // indefinitely — it only clears when a new event fires.
 // Drag to orbit. Snap buttons: Front · ← Side · Side → · Top.
@@ -10,6 +12,7 @@
 // Dashboard change: add  isReplaying={isReplaying}  to the <StrikeCompass> mount.
 
 import React, { useRef, useEffect, useCallback } from "react";
+import { BAG_W, BAG_H, TORSO_HALF, PLATE_BOTTOM, SHELL_CLIP } from "../tools/bagShape";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -43,10 +46,30 @@ const ANIM_MS  = 400;   // arrow travel
 const FADE_MS  = 360;   // fade-out when replay is running and linger expires
 const LINGER_MS = 1800; // how long to hold before auto-fade (only while playing)
 
-// Flat bag rectangle in 3-D (half-extents)
-const BAG_HW = 0.80;   // half-width  (X axis)
-const BAG_HH = 1.30;   // half-height (Y axis)
-// Bag sits at Z = 0, facing +Z (toward camera by default)
+// Bag shell in 3-D. Height spans ±BAG_HH; width follows the real 27 in
+// shoulder span. Bag sits at Z = 0, facing +Z (toward camera by default).
+const BAG_HH = 1.30;              // half-height (Y axis)
+const MM     = (BAG_HH * 2) / BAG_H; // scene units per mm
+const PAD_HW = TORSO_HALF * MM;   // sensor pad half-width (torso, full height)
+const PAD_ROWS = 12, PAD_COLS = 8;
+
+/** mm in bagShape space (x from centre, y down from top) → scene point. */
+function bagPt(xMm: number, yMm: number): [number, number, number] {
+  return [xMm * MM, (BAG_H / 2 - yMm) * MM, 0];
+}
+
+// T outline, sampled from the same clip polygon the heatmap uses.
+const SHELL_PTS: [number, number, number][] = (SHELL_CLIP.match(/[\d.]+% [\d.]+%/g) ?? []).map(pair => {
+  const [xp, yp] = pair.split(" ").map(v => parseFloat(v) / 100);
+  return bagPt((xp - 0.5) * BAG_W, yp * BAG_H);
+});
+
+/** Centre of pad cell (r 1..12 bottom→top, c 1..8 with C8 on the left). */
+function cellPt(r: number, c: number): [number, number, number] {
+  const xMm = -TORSO_HALF + ((PAD_COLS - c + 0.5) / PAD_COLS) * TORSO_HALF * 2;
+  const yMm = ((PAD_ROWS - r + 0.5) / PAD_ROWS) * BAG_H;
+  return bagPt(xMm, yMm);
+}
 
 // Camera
 const FOV     = 320;
@@ -93,6 +116,7 @@ interface AnimState {
   si:          number | null;
   peakG:       number | null;
   gNorm:       number | null;   // peakG / session max; null when not measured
+  impact:      V3;              // where the strike landed on the pad
   startTs:     number;
   phase:       Phase;
 }
@@ -133,62 +157,63 @@ function renderFrame(
   const ry  = cam.rotY, rx = cam.rotX;
   const proj = (p: V3) => project(p, ry, rx, W, H);
 
-  // ── Flat bag rectangle in 3-D ─────────────────────────────────────────────
-  // Four corners of the rectangle (Z=0 plane, facing +Z)
-  const corners: V3[] = [
-    [-BAG_HW, -BAG_HH, 0],
-    [ BAG_HW, -BAG_HH, 0],
-    [ BAG_HW,  BAG_HH, 0],
-    [-BAG_HW,  BAG_HH, 0],
-  ];
-
+  // ── T-shaped bag shell in 3-D ───────────────────────────────────────────
   // Bag face normal — tells us if we're looking at front or back
   let bagNorm: V3 = [0, 0, 1];
   bagNorm = rotY(bagNorm, ry);
   bagNorm = rotX(bagNorm, rx);
   const facingCamera = bagNorm[2] > 0;
 
-  const projCorners = corners.map(c => proj(c));
-  const [c0,c1,c2,c3] = projCorners;
+  const shell = SHELL_PTS.map(p => proj(p));
+  const traceShell = () => {
+    ctx.beginPath();
+    shell.forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.closePath();
+  };
 
-  // Always draw as front face — rotation is locked so back is never visible
-  const bagAlpha = 0.92;
-  const bgR = isDark ? 38 : 110;
-  const bgG = isDark ? 24 : 80;
-  const bgB = isDark ? 48 : 100;
-
-  ctx.beginPath();
-  ctx.moveTo(c0[0],c0[1]);
-  ctx.lineTo(c1[0],c1[1]);
-  ctx.lineTo(c2[0],c2[1]);
-  ctx.lineTo(c3[0],c3[1]);
-  ctx.closePath();
-
-  // Subtle gradient across the face
-  const grad = ctx.createLinearGradient(c3[0],c3[1],c1[0],c1[1]);
-  if (isDark) {
-    grad.addColorStop(0, `rgba(${bgR+12},${bgG+8},${bgB+16},${bagAlpha})`);
-    grad.addColorStop(1, `rgba(${Math.max(0,bgR-8)},${Math.max(0,bgG-4)},${Math.max(0,bgB-8)},${bagAlpha})`);
-  } else {
-    grad.addColorStop(0, `rgba(${bgR+20},${bgG+14},${bgB+18},${bagAlpha})`);
-    grad.addColorStop(1, `rgba(${Math.max(0,bgR-10)},${Math.max(0,bgG-8)},${Math.max(0,bgB-10)},${bagAlpha})`);
-  }
+  // Physical bag colour (navy, as BAG_FILL) with a soft sheen across the face
+  const tl = proj(bagPt(-BAG_W / 2, 0));
+  const br = proj(bagPt(BAG_W / 2, BAG_H));
+  traceShell();
+  const grad = ctx.createLinearGradient(tl[0], tl[1], br[0], br[1]);
+  grad.addColorStop(0, "rgba(28,40,78,0.96)");
+  grad.addColorStop(1, "rgba(8,14,34,0.96)");
   ctx.fillStyle = grad;
   ctx.fill();
 
-  // Border
-  ctx.strokeStyle = `rgba(${ink},${isDark?"0.30":"0.22"})`;
+  // Sensor pad: 8 × 12 grid across the torso, clipped to the shell
+  ctx.save();
+  traceShell();
+  ctx.clip();
+  ctx.strokeStyle = "rgba(255,255,255,0.07)";
+  ctx.lineWidth   = 1;
+  ctx.beginPath();
+  for (let i = 0; i <= PAD_COLS; i++) {
+    const x = -PAD_HW + (i / PAD_COLS) * PAD_HW * 2;
+    const a = proj([x, BAG_HH, 0]), b = proj([x, -BAG_HH, 0]);
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+  }
+  for (let j = 0; j <= PAD_ROWS; j++) {
+    const y = BAG_HH - (j / PAD_ROWS) * BAG_HH * 2;
+    const a = proj([-PAD_HW, y, 0]), b = proj([PAD_HW, y, 0]);
+    ctx.moveTo(a[0], a[1]); ctx.lineTo(b[0], b[1]);
+  }
+  ctx.stroke();
+  ctx.restore();
+
+  // Edge — tinted with the mode accent, like the heatmap's bag
+  traceShell();
+  ctx.strokeStyle = `rgba(${acR},${acG},${acB},${isDark ? 0.55 : 0.5})`;
   ctx.lineWidth   = 1.5;
   ctx.stroke();
 
-  // Centre cross on front face only
+  // Centre cross on the pad, front face only
   if (facingCamera) {
-    const [ctr]   = [proj([0,0,0] as V3)];
-    const [ctrL]  = [proj([-BAG_HW*0.06,0,0] as V3)];
-    const [ctrR]  = [proj([ BAG_HW*0.06,0,0] as V3)];
-    const [ctrT]  = [proj([0, BAG_HH*0.06,0] as V3)];
-    const [ctrB]  = [proj([0,-BAG_HH*0.06,0] as V3)];
-    ctx.strokeStyle = `rgba(${ink},${isDark?"0.14":"0.10"})`;
+    const ctrL = proj([-PAD_HW*0.08, 0, 0]);
+    const ctrR = proj([ PAD_HW*0.08, 0, 0]);
+    const ctrT = proj([0,  BAG_HH*0.05, 0]);
+    const ctrB = proj([0, -BAG_HH*0.05, 0]);
+    ctx.strokeStyle = "rgba(255,255,255,0.18)";
     ctx.lineWidth   = 1;
     ctx.beginPath();
     ctx.moveTo(ctrL[0],ctrL[1]); ctx.lineTo(ctrR[0],ctrR[1]);
@@ -196,40 +221,26 @@ function renderFrame(
     ctx.stroke();
   }
 
-  // Back face is never reachable — no label needed
-
-  // ── "Trench Sports" label on top edge of bag ────────────────────────────────
-  // Project the top-left and top-right corners to screen space, then draw
-  // text along that line so it sticks to the bag as you orbit.
+  // ── "TRENCH SPORTS" across the shoulder bar, where the screen print sits ──
   {
-    const topL = proj([-BAG_HW, BAG_HH, 0] as V3);
-    const topR = proj([ BAG_HW, BAG_HH, 0] as V3);
-
-    const tx    = (topL[0] + topR[0]) / 2;   // screen centre of top edge
-    const ty    = (topL[1] + topR[1]) / 2;
-    const edgeW = Math.hypot(topR[0]-topL[0], topR[1]-topL[1]); // projected width
-
-    // Angle the text follows the top edge as the bag rotates
-    const edgeAngle = Math.atan2(topR[1]-topL[1], topR[0]-topL[0]);
-
-    // Font size scales with projected width so it always fits
-    const fontSize = Math.max(7, Math.round(edgeW * 0.095));
+    const yMm  = PLATE_BOTTOM * 0.62;
+    const left = proj(bagPt(-BAG_W * 0.36, yMm));
+    const right = proj(bagPt( BAG_W * 0.36, yMm));
+    const tx    = (left[0] + right[0]) / 2;
+    const ty    = (left[1] + right[1]) / 2;
+    const edgeW = Math.hypot(right[0]-left[0], right[1]-left[1]);
+    const edgeAngle = Math.atan2(right[1]-left[1], right[0]-left[0]);
+    const fontSize = Math.max(7, Math.round(edgeW * 0.085));
 
     ctx.save();
-    ctx.translate(tx, ty - fontSize * 0.5);  // sit just above the top edge
+    ctx.translate(tx, ty);
     ctx.rotate(edgeAngle);
-
     ctx.font         = `800 ${fontSize}px 'SF Mono','JetBrains Mono',monospace`;
     ctx.textAlign    = "center";
-    ctx.textBaseline = "bottom";
+    ctx.textBaseline = "middle";
     ctx.letterSpacing = "0.12em";
-
-    // Subtle shadow for legibility against the bag
-    ctx.shadowColor  = isDark ? "rgba(0,0,0,0.8)" : "rgba(255,255,255,0.8)";
-    ctx.shadowBlur   = 4;
-    ctx.fillStyle    = `rgba(${ink},${isDark ? "0.55" : "0.45"})`;
+    ctx.fillStyle    = "rgba(255,255,255,0.55)";
     ctx.fillText("TRENCH SPORTS", 0, 0);
-
     ctx.restore();
   }
 
@@ -266,8 +277,8 @@ function renderFrame(
       // Arrow weight: measured g when the strike has it, else SI.
       const siNorm = anim.gNorm ?? (anim.si != null ? clamp01(anim.si / 1000) : 0.5);
 
-      // Impact point: centre of bag face
-      const impactP: V3 = [0, 0, 0];
+      // Impact point: where the strike landed on the pad
+      const impactP: V3 = anim.impact;
 
       // Arrow tail is in FRONT of the bag — negative Z (camera sits at -CAM_DST).
       // angle_deg maps to horizontal spread (X) of where the punch originates.
@@ -280,7 +291,7 @@ function renderFrame(
       const rawZ    = -(Math.abs(Math.cos(aRad)) + 0.35); // always negative (in front)
       const tailLen = 3.5;
       const tailMag = Math.sqrt(rawX*rawX + rawZ*rawZ);
-      const tailP: V3 = [(rawX/tailMag)*tailLen, 0, (rawZ/tailMag)*tailLen];
+      const tailP: V3 = [impactP[0] + (rawX/tailMag)*tailLen, impactP[1], (rawZ/tailMag)*tailLen];
 
       // Animated tip
       const tipP: V3 = [
@@ -364,9 +375,11 @@ function renderFrame(
         if (pillVis > 0) {
           const totalS = Math.hypot(impSx-tailSx, impSy-tailSy) || 1;
           const nx = (impSx-tailSx)/totalS, ny = (impSy-tailSy)/totalS;
-          const M  = 24;
-          const lx = Math.max(M, Math.min(W-M, tailSx + ny*26));
-          const ly = Math.max(M, Math.min(H-M, tailSy - nx*26));
+          const pillW = anim.peakG != null ? 86 : 42;
+          const M  = 6;
+          // Keep the whole pill on the canvas, not just its centre.
+          const lx = Math.max(M + pillW/2, Math.min(W - M - pillW/2, tailSx + ny*26));
+          const ly = Math.max(M + 10, Math.min(H - M - 10, tailSy - nx*26));
 
           ctx.save();
           ctx.globalAlpha = alpha * pillVis;
@@ -398,7 +411,7 @@ function renderFrame(
     ctx.fillStyle    = `rgba(${ink},0.24)`;
     ctx.textAlign    = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText("Play or scrub · drag to orbit", W/2, H-14);
+    ctx.fillText("Play or scrub · drag to orbit", W/2, H-28);
   }
 
   // ── Paused badge — shown when arrow is held because replay is paused ───────
@@ -423,9 +436,10 @@ function renderFrame(
   if (viewLabel) {
     ctx.font      = `700 9px 'SF Mono','JetBrains Mono',monospace`;
     ctx.fillStyle = `rgba(${ink},0.28)`;
+    // Bottom-left, so it never collides with the angle pill near the top.
     ctx.textAlign = "left";
-    ctx.textBaseline = "top";
-    ctx.fillText(viewLabel, 10, 10);
+    ctx.textBaseline = "bottom";
+    ctx.fillText(viewLabel, 10, H - 10);
   }
 }
 
@@ -443,7 +457,7 @@ export default function StrikeCompass({
 }: StrikeCompassProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const camRef    = useRef<Cam>({ rotY: 0.25, rotX: 0.22, tY: 0.25, tX: 0.22 });
-  const animRef   = useRef<AnimState>({ angleDeg: null, si: null, peakG: null, gNorm: null, startTs: 0, phase: "idle" });
+  const animRef   = useRef<AnimState>({ angleDeg: null, si: null, peakG: null, gNorm: null, impact: [0, 0, 0], startTs: 0, phase: "idle" });
   const dragRef   = useRef({ active: false, lastX: 0, lastY: 0 });
   const rafRef    = useRef(0);
 
@@ -487,13 +501,25 @@ export default function StrikeCompass({
     const angle = activeEvent?.angleDeg ?? activeAngle ?? null;
 
     if (angle == null) {
-      animRef.current = { angleDeg: null, si: null, peakG: null, gNorm: null, startTs: 0, phase: "idle" };
+      animRef.current = { angleDeg: null, si: null, peakG: null, gNorm: null, impact: [0, 0, 0], startTs: 0, phase: "idle" };
       return;
     }
 
     // Always restart the arrow animation on a new event
     const gNorm = peakG != null && maxG > 0 ? clamp01(peakG / maxG) : null;
-    animRef.current = { angleDeg: angle, si: activeEvent?.si ?? null, peakG, gNorm, startTs: 0, phase: "in" };
+    // Land the arrow on the force-weighted centroid of the struck cells.
+    let impact: V3 = [0, 0, 0];
+    const cells = activeEvent?.cells ?? [];
+    if (cells.length) {
+      let wx = 0, wy = 0, w = 0;
+      for (const cell of cells) {
+        const [x, y] = cellPt(cell.r, cell.c);
+        const k = Math.max(1, cell.mv);
+        wx += x * k; wy += y * k; w += k;
+      }
+      impact = [wx / w, wy / w, 0];
+    }
+    animRef.current = { angleDeg: angle, si: activeEvent?.si ?? null, peakG, gNorm, impact, startTs: 0, phase: "in" };
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeEvent]);
 

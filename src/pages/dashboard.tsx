@@ -9,6 +9,7 @@ import ManageTeamModal from "../components/manageTeam";
 import ImportRosterModal from "../components/importRoster";
 import ExportSessionsModal from "../components/exportSessionsModal";
 import DashboardTour, { hasSeenDashboardTour } from "../components/dashboardTour";
+import { isPitchMode } from "../lib/pitchMock";
 import { IconDownload, IconGauge, IconBullseye, IconStopwatch, IconTrendUp, IconBarChart, IconRocket } from "../components/icons";
 import { ModeIcon } from "../components/modeIcon";
 import { LockedPanel, LockBadge, LapsedBanner, TrialBanner, RetainedDataNotice, SampleTable, SAMPLE_INSIGHT_CARDS } from "../components/lockedFeature";
@@ -140,7 +141,7 @@ export default function Dashboard() {
   // First visit: open the tour once we know who the user is (the seen flag is
   // per-user so a shared machine still tours each coach).
   useEffect(() => {
-    if (currentUserId && !hasSeenDashboardTour(currentUserId)) setShowTour(true);
+    if (currentUserId && !isPitchMode() && !hasSeenDashboardTour(currentUserId)) setShowTour(true);
   }, [currentUserId]);
   const athleteListRef = useRef<HTMLDivElement>(null);
   const [athleteListFade, setAthleteListFade] = useState<{ top: boolean; bottom: boolean }>({ top: false, bottom: true });

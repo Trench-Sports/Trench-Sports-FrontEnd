@@ -4,7 +4,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { supabase } from "../supabaseClient";
 import { authSignupSucceeded, authSignupFailed } from "../lib/telemetryEvents";
 import { readInvite, type StashedInvite } from "../lib/inviteToken";
-import { ageFromDob, isAdultDob, maxAdultDob, UNDERAGE_MESSAGE } from "../lib/age";
+import { ageFromDob, AGE_CONFIRM_LABEL, isAdultDob, maxAdultDob, UNDERAGE_MESSAGE } from "../lib/age";
 
 import logoDark from "../images/NEW Master TS Logo Enhancement Set 1-03.png";
 import logoLight from "../images/NEW Master TS Logo Enhancement Set 1-01.png";
@@ -53,6 +53,7 @@ export default function Signup() {
   const [firstName, setFirstName] = useState("");
   const [lastName, setLastName] = useState("");
   const [dob, setDob] = useState(""); // yyyy-mm-dd
+  const [ageConfirmed, setAgeConfirmed] = useState(false);
 
   // Coach invite link (see docs/coach-invite-links-plan.md §4.3). When present,
   // the role picker disappears and role is hard-coded to "coach" — the program
@@ -76,11 +77,12 @@ export default function Signup() {
   // reject them outright if this profile row said "admin".
   const effectiveRole: Role = invite ? "coach" : role;
 
+  const dobUnderage = dob.length > 0 && ageFromDob(dob) !== null && !isAdultDob(dob);
+
   const pwScore = useMemo(() => scorePassword(pw), [pw]);
   const pwOk = pwScore >= 3;
   const matchOk = pw.length > 0 && pw === pw2;
   const passwordsReady = pwOk && matchOk;
-  const dobUnderage = dob.length > 0 && ageFromDob(dob) !== null && !isAdultDob(dob);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -91,6 +93,7 @@ export default function Signup() {
     if (!dob) return setError("Please enter your date of birth.");
     if (ageFromDob(dob) === null) return setError("Please enter a valid date of birth.");
     if (!isAdultDob(dob)) return setError(UNDERAGE_MESSAGE);
+    if (!ageConfirmed) return setError("Please confirm you are 18 or older.");
     if (!email.trim()) return setError("Please enter your email.");
     if (!pwOk) return setError("Password is too weak. Try 12+ chars with mixed types.");
     if (!matchOk) return setError("Passwords do not match.");
@@ -120,6 +123,7 @@ export default function Signup() {
             first_name: firstName.trim(),
             last_name: lastName.trim(),
             date_of_birth: dob,
+            age_confirmed_at: new Date().toISOString(),
             email: email.trim().toLowerCase(),
           },
           { onConflict: "user_id" }
@@ -271,6 +275,11 @@ export default function Signup() {
               {pw2.length > 0 && !matchOk ? (
                 <div className="ts-hintBad">Passwords don’t match.</div>
               ) : null}
+            </label>
+
+            <label className="ts-checkRow">
+              <input type="checkbox" checked={ageConfirmed} onChange={(e) => setAgeConfirmed(e.target.checked)} />
+              <span>{AGE_CONFIRM_LABEL}</span>
             </label>
 
             <label className="ts-checkRow">
