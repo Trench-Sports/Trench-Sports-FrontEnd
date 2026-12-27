@@ -142,7 +142,8 @@ export default function SessionSettingsModal({
           <div style={F.helper}>
             Sessions auto-stop after this duration. The warning cue fires{" "}
             <strong>5 s before</strong> the cap (currently at{" "}
-            {(warnMsFor(settings.timerMs) / 1000).toFixed(0)} s).
+            {(warnMsFor(settings.timerMs) / 1000).toFixed(0)} s). Volume mode
+            ignores this: it always runs its full drill, about 2 minutes.
           </div>
         </div>
 

@@ -22,6 +22,8 @@
 // two tight clusters either side of the midline.
 // ─────────────────────────────────────────────────────────────────────────────
 
+import { trendQualityFields } from "./volumeFatigue";
+
 export function isPitchMode(): boolean {
   return typeof window !== "undefined" && window.location.pathname.startsWith("/pitch");
 }
@@ -199,16 +201,22 @@ function makeSessionRow(id: string, a: MockAthlete, mode: Mode, date: string, pr
     });
   } else if (mode === "volume") {
     const windows = 6;
-    const slope = round(-(0.5 + rnd() * 6) * (1.1 - a.skill), 1);
+    // The least-conditioned athletes fade across windows; everyone else just
+    // varies. Own RNG, so window noise doesn't reshuffle the rest of the season.
+    const tires = a.skill < 0.48;
+    const slope = tires ? -(22 + rnd() * 16) : (rnd() - 0.5) * 6;
+    const noise = mulberry32(numEvents * 1009 + Math.round(peakV * 100));
+    const windowRows = Array.from({ length: windows }, (_, w) => ({
+      window_idx: w,
+      avg_si: Math.round(si + slope * (w - (windows - 1) / 2) + gauss(noise) * 22),
+      hits: Math.round(numEvents / windows),
+    }));
     Object.assign(quality, {
       total_windows: windows,
       avg_window_hits: round(numEvents / windows, 1),
       best_window_hits: Math.round(numEvents / windows + 3 + rnd() * 3),
-      si_fatigue_slope: slope,
-      si_trend: slope < -2 ? "fatigue" : slope > 0.5 ? "building" : "stable",
-      windows: Array.from({ length: windows }, (_, w) => ({
-        window_idx: w, avg_si: Math.round(si + slope * (w - windows / 2) * 3), hits: Math.round(numEvents / windows),
-      })),
+      ...trendQualityFields(windowRows),
+      windows: windowRows,
     });
   } else if (mode === "target") {
     const correct = Math.round(numEvents * clamp(accPct / 100 - 0.05, 0.4, 0.97));

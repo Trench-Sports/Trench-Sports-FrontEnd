@@ -178,8 +178,9 @@ export function StrengthIndexInfo({
                 <strong>Higher = more explosive.</strong> The most useful signal is the trend
                 over time: compare an athlete to <strong>their own</strong> past sessions rather
                 than to raw numbers across devices. Watch the <strong>SI fatigue slope</strong>
-                across a session — a downward slope means power is dropping as they tire
-                (a cue to shorten windows or add rest). Pair SI with <strong>V (peak voltage)</strong>,
+                across a Volume session. The app only calls it fatigue when the drop is bigger
+                than that session's normal variation. A session with fewer than four windows
+                shows "Not enough data". Pair SI with <strong>V (peak voltage)</strong>,
                 which shows raw amplitude, and with hit count for volume work.
               </Section>
 
