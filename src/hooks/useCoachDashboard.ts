@@ -10,6 +10,7 @@ import { useNavigate } from "react-router-dom";
 import { Profile } from "../components/profileHeader";
 import { supabase } from "../supabaseClient";
 import { fetchSessionRows, fetchLeaderboardRowsByMode, fetchSessionRowsByTeam } from "../lib/sessionSummaries";
+import { classifyTrend, findFatiguing, poolTrendFits, storedTrendFit, type TrendFit } from "../lib/volumeFatigue";
 import { useEntitlements, useRetainedData } from "../lib/entitlements";
 
 
@@ -170,7 +171,7 @@ export type VolumeInsightRow = {
   name: string;
   avgWindowHits: number;
   bestWindowHits: number;
-  avgSiFatigueSlope: number | null;
+  trendFit: TrendFit | null;   // typical slope over the range; null = no session could be judged
   avgSi: number | null;
   sessions: number;
   numEvents: number;
@@ -1112,19 +1113,21 @@ export function useCoachDashboard(options: CoachDashboardOptions) {
       const avgWin    = q?.avg_window_hits;
       const totalWins = q?.total_windows;
       const siStats   = q?.strength_index;
-      const siSlope   = q?.si_fatigue_slope;   // SI pts/window from linear regression
-      const siTrend   = q?.si_trend as "fatigue" | "building" | "stable" | undefined;
+      // Re-judged here rather than read from q.si_trend, so sessions stored under
+      // the old fixed cutoffs get the same test as new ones.
+      const fit       = storedTrendFit(q);
+      const siTrend   = classifyTrend(fit);
+      const siSlope   = fit ? Math.round(fit.slope * 10) / 10 : null;
 
       // Format slope: show sign explicitly, round to 1 dp, label units clearly
       const slopeTxt = siSlope != null
         ? `${siSlope > 0 ? "+" : ""}${siSlope} SI / window`
         : "—";
 
-      // Human-readable trend label derived from server-side classification
       const trendTxt =
         siTrend === "fatigue"  ? "▼ Fatiguing"  :
         siTrend === "building" ? "▲ Building"   :
-        siTrend === "stable"   ? "→ Stable"     : "—";
+        siTrend === "stable"   ? "→ No clear change" : "Not enough data";
 
       return [
         duration,
@@ -1401,7 +1404,7 @@ export function useCoachDashboard(options: CoachDashboardOptions) {
 
         // ── Volume ──────────────────────────────────────────────────────────────
         if (!volumeRes.error && volumeRes.data) {
-          type VAgg = { name: string; sumAvgWin: number; bestWin: number; sumSlope: number; slopeCount: number; sumSi: number; siCount: number; sessions: number; numEvents: number };
+          type VAgg = { name: string; sumAvgWin: number; bestWin: number; fits: TrendFit[]; sumSi: number; siCount: number; sessions: number; numEvents: number };
           const aggMap = new Map<string, VAgg>();
           for (const row of volumeRes.data as any[]) {
             const aid = row.athlete_id; if (!aid) continue;
@@ -1409,23 +1412,23 @@ export function useCoachDashboard(options: CoachDashboardOptions) {
             const avgWin = qd?.avg_window_hits ?? null;
             if (avgWin == null) continue;
             const bestWin = qd?.best_window_hits ?? avgWin;
-            const slope   = qd?.si_fatigue_slope ?? null;
+            const fit     = storedTrendFit(qd);
             const siMean  = qd?.strength_index?.mean ?? null;
             const name    = athleteNameOf(row, "Unknown");
             const evts    = row.num_events ?? 0;
             const ex = aggMap.get(aid);
             if (ex) {
               ex.sumAvgWin += Number(avgWin); ex.bestWin = Math.max(ex.bestWin, Number(bestWin));
-              if (slope != null) { ex.sumSlope += Number(slope); ex.slopeCount++; }
+              if (fit) ex.fits.push(fit);
               if (siMean != null) { ex.sumSi += Number(siMean); ex.siCount++; }
               ex.sessions++; ex.numEvents += evts;
             } else {
-              aggMap.set(aid, { name, sumAvgWin: Number(avgWin), bestWin: Number(bestWin), sumSlope: slope != null ? Number(slope) : 0, slopeCount: slope != null ? 1 : 0, sumSi: siMean != null ? Number(siMean) : 0, siCount: siMean != null ? 1 : 0, sessions: 1, numEvents: evts });
+              aggMap.set(aid, { name, sumAvgWin: Number(avgWin), bestWin: Number(bestWin), fits: fit ? [fit] : [], sumSi: siMean != null ? Number(siMean) : 0, siCount: siMean != null ? 1 : 0, sessions: 1, numEvents: evts });
             }
           }
           const vRows: VolumeInsightRow[] = [];
           for (const [aid, agg] of aggMap.entries()) {
-            vRows.push({ athleteId: aid, name: agg.name, avgWindowHits: Math.round(agg.sumAvgWin / agg.sessions * 10) / 10, bestWindowHits: agg.bestWin, avgSiFatigueSlope: agg.slopeCount > 0 ? Math.round(agg.sumSlope / agg.slopeCount * 10) / 10 : null, avgSi: agg.siCount > 0 ? Math.round(agg.sumSi / agg.siCount) : null, sessions: agg.sessions, numEvents: agg.numEvents });
+            vRows.push({ athleteId: aid, name: agg.name, avgWindowHits: Math.round(agg.sumAvgWin / agg.sessions * 10) / 10, bestWindowHits: agg.bestWin, trendFit: poolTrendFits(agg.fits), avgSi: agg.siCount > 0 ? Math.round(agg.sumSi / agg.siCount) : null, sessions: agg.sessions, numEvents: agg.numEvents });
           }
           vRows.sort((a, b) => b.avgWindowHits - a.avgWindowHits);
           setVolumeInsightRows(vRows);
@@ -1848,22 +1851,25 @@ export function useCoachDashboard(options: CoachDashboardOptions) {
       const best    = volumeInsightRows[0];
       const worst   = volumeInsightRows[volumeInsightRows.length - 1];
       const avgHits = Math.round(volumeInsightRows.reduce((s, r) => s + r.avgWindowHits, 0) / volumeInsightRows.length * 10) / 10;
-      const fatiguingAthletes = volumeInsightRows.filter(r => r.avgSiFatigueSlope != null && r.avgSiFatigueSlope < -2);
+      const fatiguingAthletes = findFatiguing(volumeInsightRows);
       const hasFatigueAlert   = fatiguingAthletes.length > 0;
+      const fatiguingNames    = fatiguingAthletes.slice(0, 3).map(a => a.name.split(" ")[0]).join(", ")
+        + (fatiguingAthletes.length > 3 ? ` and ${fatiguingAthletes.length - 3} more` : "");
+      const steepestSlope     = hasFatigueAlert ? Math.round(fatiguingAthletes[0].trendFit.slope * 10) / 10 : null;
       out.push({
         tag: "Volume",
         priority: hasFatigueAlert ? "high" : avgHits < 6 ? "high" : avgHits < 10 ? "medium" : "low",
         headline: hasFatigueAlert
-          ? `${fatiguingAthletes[0].name.split(" ")[0]} showing SI fatigue drop across windows`
+          ? `${fatiguingAthletes[0].name.split(" ")[0]} losing power across windows`
           : `Group avg volume: ${avgHits} events/window · best: ${best.name.split(" ")[0]} at ${best.bestWindowHits}`,
         numbers: [
           { label: "Best avg/win",  value: `${best.avgWindowHits}`,  delta: best.name.split(" ")[0], deltaDir: "up" },
           { label: "Group avg/win", value: `${avgHits}`, deltaDir: avgHits >= 10 ? "up" : avgHits < 6 ? "down" : "neutral" },
           { label: "Lowest avg",    value: `${worst.avgWindowHits}`, delta: worst.name.split(" ")[0], deltaDir: worst.avgWindowHits < 6 ? "down" : "neutral" },
-          ...(hasFatigueAlert ? [{ label: "SI slope", value: `${fatiguingAthletes[0].avgSiFatigueSlope} / win`, deltaDir: "down" as const }] : []),
+          ...(hasFatigueAlert ? [{ label: "SI slope", value: `${steepestSlope} / win`, deltaDir: "down" as const }] : []),
         ],
         cue: hasFatigueAlert
-          ? `${fatiguingAthletes.map(a => a.name.split(" ")[0]).join(", ")} ${fatiguingAthletes.length === 1 ? "is" : "are"} losing power across windows (slope: ${fatiguingAthletes[0].avgSiFatigueSlope} SI/window). Shorten windows to 4 s and add 30 s rest between — prioritise quality output per window over raw hit count.`
+          ? `${fatiguingNames} ${fatiguingAthletes.length === 1 ? "is" : "are"} losing power across windows (steepest: ${steepestSlope} SI/window). Shorten windows to 4 s and add 30 s rest between — prioritise quality output per window over raw hit count.`
           : avgHits < 6
           ? `Low volume output (${avgHits} events/window avg). Athletes may be pacing themselves. Drill rapid 5-strike combos then rest — aim for 8+ events/window before adding resistance.`
           : `Good volume output. Push the group to sustain output in later windows — set a target of ${Math.round(avgHits * 0.9)} hits minimum in every window, including the last.`,
@@ -1876,10 +1882,11 @@ export function useCoachDashboard(options: CoachDashboardOptions) {
       const bestWin   = q?.best_window_hits  ?? null;
       const avgWin    = q?.avg_window_hits    ?? null;
       const totalWins = q?.total_windows      ?? null;
-      const slope     = q?.si_fatigue_slope   ?? null;
-      const siTrend   = q?.si_trend as "fatigue" | "building" | "stable" | undefined;
+      const fit       = storedTrendFit(q);
+      const siTrend   = classifyTrend(fit);
+      const slope     = fit ? Math.round(fit.slope * 10) / 10 : null;
       if (avgWin != null) {
-        const isFatiguing = siTrend === "fatigue" || (slope != null && slope < -2);
+        const isFatiguing = siTrend === "fatigue";
         out.push({
           tag: "Volume",
           priority: isFatiguing ? "high" : avgWin < 6 ? "high" : avgWin < 10 ? "medium" : "low",
@@ -1888,14 +1895,14 @@ export function useCoachDashboard(options: CoachDashboardOptions) {
             { label: "Avg / window", value: `${avgWin}`, deltaDir: avgWin >= 10 ? "up" : avgWin < 6 ? "down" : "neutral" },
             { label: "Best window",  value: bestWin != null ? String(bestWin) : "—", deltaDir: "up" },
             ...(totalWins != null ? [{ label: "Windows", value: String(totalWins) }] : []),
-            ...(slope != null ? [{ label: "SI slope", value: `${slope > 0 ? "+" : ""}${slope} / win`, deltaDir: (isFatiguing ? "down" : slope > 1 ? "up" : "neutral") as "up" | "down" | "neutral" }] : []),
+            ...(slope != null ? [{ label: "SI slope", value: `${slope > 0 ? "+" : ""}${slope} / win`, deltaDir: (isFatiguing ? "down" : siTrend === "building" ? "up" : "neutral") as "up" | "down" | "neutral" }] : []),
           ],
           cue: isFatiguing
-            ? `Power dropped across windows (SI slope ${slope != null ? slope : "negative"}). Athlete is reaching failure before session ends. Cut to 3 windows max, rest 45 s between, and rebuild endurance base over 2–3 weeks.`
+            ? `Power dropped across windows (SI slope ${slope}). Give the athlete a full recovery before the next Volume session and see whether output holds.`
             : avgWin < 6
             ? `Low volume (${avgWin} events/window). The athlete is pacing too conservatively. Cue all-out effort for each window — fatigue is expected, it's the point.`
             : siTrend === "building"
-            ? `Output built across windows — great conditioning sign. Introduce a 6th window or tighten rest to 20 s to keep pushing adaptation.`
+            ? `Output built across windows. The athlete may be pacing early: cue all-out effort from the first window.`
             : `Solid volume session. Next target: beat ${bestWin ?? avgWin} hits in at least two windows.`,
         });
       }

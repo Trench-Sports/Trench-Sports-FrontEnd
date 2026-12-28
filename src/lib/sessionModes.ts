@@ -45,7 +45,7 @@ export const MODE_META: Record<SessionMode, ModeMeta> = {
   volume: {
     Icon: IconStrikeRate, label: "Volume",
     color: "#ff6a00", glow: "rgba(255,106,0,0.55)",
-    desc: "Wait for the HIT! signal, then throw as many strikes as possible in 5 seconds. Score = total hits.",
+    desc: "Wait for the HIT! signal, then throw as many strikes as you can for 5 seconds. 8 rounds with 10 seconds of rest, about 2 minutes in all.",
   },
   target: {
     Icon: IconZoneGrid, label: "Target",

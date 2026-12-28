@@ -95,6 +95,12 @@ import {
   type StrikeCell,
   type StrikeRun,
 } from "../../lib/strengthIndex";
+import { trendQualityFields } from "../../lib/volumeFatigue";
+import {
+  VOLUME_CAP_GRACE_MS, VOLUME_REST_MS, VOLUME_RESULT_MS, VOLUME_WINDOW_MS, VOLUME_WINDOWS,
+  volumeEndFromFirstSignal, volumeEndWhileWaiting,
+} from "../../lib/volumeDrill";
+import { useWakeLock } from "../../hooks/useWakeLock";
 
 import { ModeRolodex } from "../../components/modeRolodex";
 import { StrengthIndexInfo } from "../../components/strengthIndexInfo";
@@ -192,7 +198,6 @@ const FADE_TTL_MS    = 400;
 // adapter generation, shared with session.tsx and mobile/session.tsx.
 // scanPeriodMs is read from deviceInfoRef so handleNotify never sees a stale closure;
 // it doubles as the duration floor for single-frame events where t_start == t_end.
-const VOLUME_WINDOW_MS  = 5000;   // 5-second recording window for volume mode
 const SESSION_MAX_MS    = 30_000; // hard cap — session auto-stops after 30 s
 const SESSION_WARN_MS   = 25_000; // warning fires 5 s before the cap
 const CHUNK_RE    = /^C(\d{2})\/(\d{2}):/;
@@ -1217,10 +1222,12 @@ function VolumeOverlay({
   phase,
   hits,
   remainingMs,
+  windowsDone,
 }: {
   phase: string;
   hits: number;
-  remainingMs: number;
+  remainingMs: number;   // of the open window, or of the rest after it
+  windowsDone: number;
 }) {
   if (phase === "waiting") return (
     <div style={{
@@ -1261,6 +1268,9 @@ function VolumeOverlay({
       <div style={{ fontSize: 13, color: "rgba(255,255,255,0.7)", marginTop: 8 }}>
         {((VOLUME_WINDOW_MS - remainingMs) / 1000).toFixed(1)}s / 5.0s
       </div>
+      <div style={{ fontSize: 13, fontWeight: 700, color: "rgba(255,255,255,0.7)", marginTop: 4 }}>
+        Window {windowsDone + 1} of {VOLUME_WINDOWS}
+      </div>
     </div>
   );
 
@@ -1271,7 +1281,7 @@ function VolumeOverlay({
       background: "rgba(0,0,0,0.50)", borderRadius: 16, pointerEvents: "none",
     }}>
       <div style={{ fontSize: 11, color: "rgba(255,160,90,0.85)", letterSpacing: 2, textTransform: "uppercase", marginBottom: 8 }}>
-        Volume Score
+        Window {windowsDone} of {VOLUME_WINDOWS}
       </div>
       <div style={{
         fontSize: 48, fontWeight: 900, color: "#ff6a00",
@@ -1282,7 +1292,10 @@ function VolumeOverlay({
         {hits}
       </div>
       <div style={{ fontSize: 12, color: "rgba(255,255,255,0.45)", marginTop: 6 }}>
-        Total hits in 5 seconds
+        Hits in 5 seconds
+      </div>
+      <div style={{ fontSize: 20, fontWeight: 800, color: "#fff", marginTop: 14, fontVariantNumeric: "tabular-nums" }}>
+        {windowsDone >= VOLUME_WINDOWS ? "Drill complete" : `Rest ${Math.ceil(remainingMs / 1000)}s`}
       </div>
     </div>
   );
@@ -2119,30 +2132,6 @@ async function uploadSession(opts: {
         };
       });
 
-    // ── Global SI fatigue slope (across windows) ──────────────────────────────
-    // Least-squares linear regression over window avg_si values ordered by window_idx.
-    // Uses all windows, not just first-vs-last, so a single outlier window won't
-    // skew the reading. Unit: SI points per window (negative = fatigue).
-    const windowAvgSis = windows.map(w => w.avg_si).filter((v): v is number => v !== null);
-    let globalSiSlope: number | null = null;
-    if (windowAvgSis.length >= 2) {
-      const n    = windowAvgSis.length;
-      const xBar = (n - 1) / 2;
-      const yBar = windowAvgSis.reduce((a, b) => a + b, 0) / n;
-      const ssXX = windowAvgSis.map((_, i) => (i - xBar) ** 2).reduce((a, b) => a + b, 0);
-      const ssXY = windowAvgSis.map((v, i) => (i - xBar) * (v - yBar)).reduce((a, b) => a + b, 0);
-      globalSiSlope = ssXX > 0 ? +(ssXY / ssXX).toFixed(1) : 0;
-    }
-
-    // Classify trend — threshold of ±10 SI/window separates real fatigue/building
-    // from noise. Below that, session-to-session variance dominates.
-    const SI_TREND_THRESHOLD = 10;
-    const siTrend: "fatigue" | "building" | "stable" =
-      globalSiSlope === null              ? "stable"
-      : globalSiSlope <= -SI_TREND_THRESHOLD ? "fatigue"
-      : globalSiSlope >=  SI_TREND_THRESHOLD ? "building"
-      : "stable";
-
     // Session-level SI values in chronological hit order for dashboard charting
     const allHitSiValues = windows.flatMap(w => w.si_values);
 
@@ -2151,8 +2140,7 @@ async function uploadSession(opts: {
       best_window_hits:  Math.max(...windows.map(w => w.hits)),
       avg_window_hits:   +(windows.reduce((s, w) => s + w.hits, 0) / windows.length).toFixed(1),
       total_windows:     windows.length,
-      si_fatigue_slope:  globalSiSlope,   // SI pts/window via linear regression; negative = fatigue
-      si_trend:          siTrend,         // "fatigue" | "building" | "stable"
+      ...trendQualityFields(windows),   // si_fatigue_slope, si_slope_*, si_trend
       si_all_values:     allHitSiValues,  // per-hit SI chronological for charting
     };
   })();
@@ -2512,8 +2500,6 @@ export default function Home() {
   // either layout takes effect immediately in both.
   const [sessionSettings] = useSessionSettings();
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const sessionMaxMs  = sessionSettings.timerMs;
-  const sessionWarnMs = warnMsFor(sessionSettings.timerMs);
   // Ref mirror so callbacks (stopSession, the timer interval) read the latest
   // value without re-binding their effect deps.
   const autoSaveRef = useRef(sessionSettings.autoSave);
@@ -2901,6 +2887,12 @@ export default function Home() {
   // ── Session state ────────────────────────────────────────────────────────────
   const [sessionMode,    setSessionMode]    = useState<SessionMode>("power");
   const [sessionActive,  setSessionActive]  = useState(false);
+  useWakeLock(sessionActive);
+  // Volume runs a fixed drill, so its length comes from the drill rather than
+  // the session timer setting.
+  const [volEndMs, setVolEndMs] = useState(() => volumeEndWhileWaiting(0));
+  const sessionMaxMs  = sessionMode === "volume" ? volEndMs : sessionSettings.timerMs;
+  const sessionWarnMs = warnMsFor(sessionMaxMs);
   // sessionWarning is still set internally (line ~1924) to gate audio cues — the
   // visual banner it used to drive was replaced by <ArcTimer/> in the bag corner.
   const [sessionWarning, setSessionWarning] = useState(false); // true during final 5 s
@@ -3068,7 +3060,12 @@ export default function Home() {
     }, delay);
   }, []);
 
-    const finishVolumeWindow = useCallback((finalHits: number) => {
+  // stopSession is declared further down and closes over this render's state, so
+  // the drill's timers reach the latest one through a ref.
+  const stopSessionRef = useRef<(reason: "auto_timeout") => void>(() => {});
+  const openVolumeWindowRef = useRef<() => void>(() => {});
+
+  const finishVolumeWindow = useCallback((finalHits: number) => {
     // Alert the athlete that the 5-second window is over
     playVolumeEnd();
 
@@ -3079,79 +3076,83 @@ export default function Home() {
     volSumRef.current += finalHits;
     setVolBest(prev => prev === null ? finalHits : Math.max(prev, finalHits));
     setVolAvg(Math.round((volSumRef.current) / (volAttemptsRef.current + 1)));
-    setVolRemainingMs(0);
 
     if (volTickTimer.current) {
       clearInterval(volTickTimer.current);
       volTickTimer.current = null;
     }
 
-    // In volume mode, auto-end the session after showing result
-    const endTimer = setTimeout(() => {
-      if (captureRef.current) {
-        setSessionActive(false);
-        captureRef.current = false;
-      }
-    }, 2200);
-    
-    return () => clearTimeout(endTimer);
+    // Last window: show the result, then end the session the normal way, so the
+    // bag is told to stop and auto-save runs.
+    if (volWindowIdxRef.current + 1 >= VOLUME_WINDOWS) {
+      setVolRemainingMs(0);
+      volTimer.current = setTimeout(() => {
+        if (captureRef.current) stopSessionRef.current("auto_timeout");
+      }, VOLUME_RESULT_MS);
+      return;
+    }
+
+    // Otherwise rest, then open the next window.
+    const restEndsAt = performance.now() + VOLUME_REST_MS;
+    setVolRemainingMs(VOLUME_REST_MS);
+    volTickTimer.current = setInterval(() => {
+      setVolRemainingMs(Math.max(0, restEndsAt - performance.now()));
+    }, 100);
+    volTimer.current = setTimeout(() => openVolumeWindowRef.current(), VOLUME_REST_MS);
   }, [playVolumeEnd]);
 
-    const scheduleNextVolume = useCallback(() => {
+  const openVolumeWindow = useCallback(() => {
     if (!captureRef.current) return;
-    
+
+    const signalStartTime = performance.now();
+    const windowEndTime = signalStartTime + VOLUME_WINDOW_MS;
+
+    setVolPhase("signal");
+    volPhaseRef.current = "signal";
+    setVolHits(0);
+    volHitsRef.current = 0;
+    setVolRemainingMs(VOLUME_WINDOW_MS);
+    volSignalAt.current = signalStartTime;
+    volWindowEndsAt.current = windowEndTime;
+    volWindowIdxRef.current += 1;
+    volWindowHitSeqRef.current = 0;
+    volStrikeRunRef.current = null;
+    if (volWindowIdxRef.current === 0) {
+      setVolEndMs(volumeEndFromFirstSignal(Date.now() - (startTimeRef.current ?? Date.now())));
+    }
+
+    // Play the signal tone
+    playSignal("volume");
+
+    // Start countdown timer - updates every 50ms
+    if (volTickTimer.current) clearInterval(volTickTimer.current);
+    volTickTimer.current = setInterval(() => {
+      const remaining = Math.max(0, windowEndTime - performance.now());
+      setVolRemainingMs(remaining);
+      // When window closes, end it
+      if (remaining <= 0) finishVolumeWindow(volHitsRef.current);
+    }, 50);
+  }, [finishVolumeWindow]);
+  useEffect(() => { openVolumeWindowRef.current = openVolumeWindow; }, [openVolumeWindow]);
+
+  // First window only: a random wait, restarted if the athlete hits early.
+  const startVolumeDrill = useCallback(() => {
+    if (!captureRef.current) return;
+
     // Clear any existing timers
     if (volTimer.current) clearTimeout(volTimer.current);
     if (volTickTimer.current) clearInterval(volTickTimer.current);
 
-    const delay = 1500 + Math.random() * 2500;
     setVolPhase("waiting");
     volPhaseRef.current = "waiting";
     setVolHits(0);
     volHitsRef.current = 0;
     setVolRemainingMs(0);
+    setVolEndMs(volumeEndWhileWaiting(Date.now() - (startTimeRef.current ?? Date.now())));
 
-    volTimer.current = setTimeout(() => {
-      if (!captureRef.current) return;
-
-      const signalStartTime = performance.now();
-      const windowEndTime = signalStartTime + VOLUME_WINDOW_MS;
-
-      setVolPhase("signal");
-      volPhaseRef.current = "signal";
-      setVolHits(0);
-      volHitsRef.current = 0;
-      setVolRemainingMs(0);
-      volSignalAt.current = signalStartTime;
-      volWindowEndsAt.current = windowEndTime;
-      volWindowIdxRef.current += 1;
-      volWindowHitSeqRef.current = 0;
-    volStrikeRunRef.current = null;
-
-      // Play the signal tone
-      playSignal("volume");
-
-      // Start countdown timer - updates every 50ms
-      if (volTickTimer.current) clearInterval(volTickTimer.current);
-      volTickTimer.current = setInterval(() => {
-        const now = performance.now();
-        const elapsed = Math.max(0, now - signalStartTime);
-        const remaining = Math.max(0, VOLUME_WINDOW_MS - elapsed);
-        
-        setVolRemainingMs(remaining);
-        
-        // When window closes, end it
-        if (elapsed >= VOLUME_WINDOW_MS) {
-          if (volTickTimer.current) {
-            clearInterval(volTickTimer.current);
-            volTickTimer.current = null;
-          }
-          finishVolumeWindow(volHitsRef.current);
-        }
-      }, 50);
-
-    }, delay);
-  }, [finishVolumeWindow]);
+    const delay = 1500 + Math.random() * 2500;
+    volTimer.current = setTimeout(() => openVolumeWindowRef.current(), delay);
+  }, []);
 
   // Fade tick
   useEffect(() => {
@@ -3166,22 +3167,24 @@ export default function Home() {
       const elapsed = Date.now() - (startTimeRef.current ?? Date.now());
       setElapsedMs(elapsed);
 
-      // Warning cue — fires once 5 s before the cap (scales with timer setting)
-      if (elapsed >= sessionWarnMs && !sessionWarningFired.current) {
+      // Warning cue — fires once 5 s before the cap (scales with timer setting).
+      // Not in volume mode: it says "Stop!", and would land in the last window.
+      if (sessionMode !== "volume" && elapsed >= sessionWarnMs && !sessionWarningFired.current) {
         sessionWarningFired.current = true;
         setSessionWarning(true);
         playVolumeEnd(); // descending 3-tone on web, "Stop!" on native
       }
 
-      // Hard cap — auto-stop at the user-selected duration (30 / 45 / 60 s)
-      if (elapsed >= sessionMaxMs) {
+      // Hard cap — auto-stop at the user-selected duration (30 / 45 / 60 s).
+      // A volume drill ends itself just before this.
+      if (elapsed >= sessionMaxMs + (sessionMode === "volume" ? VOLUME_CAP_GRACE_MS : 0)) {
         clearInterval(id);
         stopSession("auto_timeout");
       }
     }, 250);
     return () => clearInterval(id);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessionActive, sessionMaxMs, sessionWarnMs]);
+  }, [sessionActive, sessionMode, sessionMaxMs, sessionWarnMs]);
 
   // Session cleanup when deactivated
   useEffect(() => {
@@ -3478,7 +3481,7 @@ export default function Home() {
         if (volTimer.current) clearTimeout(volTimer.current);
         setVolPhase("early");
         volPhaseRef.current = "early";
-        setTimeout(() => scheduleNextVolume(), 1800);
+        volTimer.current = setTimeout(() => startVolumeDrill(), 1800);
         continue;
       }
 
@@ -4421,7 +4424,7 @@ export default function Home() {
       scheduleNextReaction();
     }
     if (sessionMode === "volume") {
-      scheduleNextVolume();
+      startVolumeDrill();
     }
     if (sessionMode === "target") {
       // Reset target state
@@ -4483,6 +4486,7 @@ export default function Home() {
       setTimeout(() => { void saveSession(); }, 0);
     }
   };
+  useEffect(() => { stopSessionRef.current = stopSession; });
 
   // ── Drain the on-device outbox ──────────────────────────────────────────────
   // Replays any sessions that were queued while offline. Triggered on mount,
@@ -5880,7 +5884,7 @@ export default function Home() {
 
             {/* Volume overlay */}
             {sessionMode === "volume" && sessionActive && (
-              <VolumeOverlay phase={volPhase} hits={volHits} remainingMs={volRemainingMs} />
+              <VolumeOverlay phase={volPhase} hits={volHits} remainingMs={volRemainingMs} windowsDone={volAttempts} />
             )}
 
             {/* Target overlay */}

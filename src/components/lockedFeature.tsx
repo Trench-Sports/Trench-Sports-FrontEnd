@@ -401,9 +401,9 @@ export const SAMPLE_TEAM_ROWS = [
 ];
 
 export const SAMPLE_FATIGUE_ROWS = [
-  { name: "M. Okafor", slope: "−4.2 SI / window", trend: "▼ Fatiguing" },
-  { name: "D. Lindqvist", slope: "−2.6 SI / window", trend: "▼ Fatiguing" },
-  { name: "A. Rivera", slope: "+0.4 SI / window", trend: "→ Stable" },
+  { name: "M. Okafor", slope: "−42 SI / window", trend: "▼ Fatiguing" },
+  { name: "D. Lindqvist", slope: "−26 SI / window", trend: "▼ Fatiguing" },
+  { name: "A. Rivera", slope: "+4 SI / window", trend: "→ No clear change" },
 ];
 
 export const SAMPLE_INSIGHT_CARDS = [
@@ -411,7 +411,7 @@ export const SAMPLE_INSIGHT_CARDS = [
     tag: "Fatigue",
     priority: "high" as const,
     headline: "Two athletes losing power across windows",
-    metric: "SI slope −4.2 / window",
+    metric: "SI slope −42 / window",
     cue: "Shorten windows to 4 s and add 30 s rest between — prioritise quality output per window over raw hit count.",
   },
   {
